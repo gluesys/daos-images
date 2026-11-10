@@ -47,6 +47,9 @@ images:
   tags: [daos-build]
   before_script:
     - podman --version
+    # a login of its own: with the runner's shared auth.json, a job token that expired with
+    # its job (another image job finishing first) broke this job's later pull (daos-operator 65300)
+    - export REGISTRY_AUTH_FILE="/tmp/registry-auth-$CI_JOB_ID.json"
     # this GitLab reports the registry as host:80 while it actually serves TLS on 443: drop the port
     - export REG="${CI_REGISTRY%%:*}"
     - export IMG_NSP="$REG/$CI_PROJECT_PATH"
@@ -57,6 +60,8 @@ images:
       push() { for i in 1 2 3; do
         echo "$CI_REGISTRY_PASSWORD" | podman login --username "$CI_REGISTRY_USER" --password-stdin "$REG" >/dev/null && podman push "$1" && return 0
         echo "push $1 failed (attempt $i)"; sleep 10; done; return 1; }
+  after_script:
+    - rm -f "/tmp/registry-auth-$CI_JOB_ID.json"
   script:
     - make all DOCKER=podman IMAGE_NSP="$IMG_NSP" IMAGE_TAG="$TAG"
     # SPDK setup.sh needs lsmod/modprobe to bind NVMe (daos-images !1, 2026-10-02)
