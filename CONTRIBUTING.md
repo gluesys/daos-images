@@ -52,9 +52,9 @@ Copyright 2026 Gluesys Co., Ltd.
 in its first five lines, with your own copyright line instead if the file is
 substantially yours.
 
-**Files under `gpudirect/patches/` must NOT carry that header.** They are diffs
-against DAOS, UCX, Mercury and libfabric, so the context they quote stays under
-those projects' licenses. CI fails if our header appears there. See `NOTICE`.
+Patches under `images/*/patches/` are diffs against upstream projects: the
+context they quote stays under those projects' licenses, and the lines they add
+are contributed under the license of the project they target. See `NOTICE`.
 
 ## What CI cannot check, and what we ask instead
 
