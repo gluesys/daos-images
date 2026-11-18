@@ -23,7 +23,7 @@ make save                # 에어갭 tar + sha256 + load 스크립트
 ### daos-client 의 인터셉션 묶음 (`/opt/daos-il`)
 `daos-client` 에는 daos-operator 가 앱 파드에 주입하는 묶음이 들어 있다(daos-operator `doc/plans/2026-11-19-client-interception.md`).
 - `lib/`: `libioil.so`·`libpil4dfs.so` 와 이들이 쓰는 비 glibc 라이브러리, `lib/mercury/libna_plugin_ofi.so`, `lib/libibverbs/*-rdmav*.so`. RUNPATH 는 `/opt/daos-il/lib` 고정이라 앱 컨테이너의 같은 경로에 마운트해야 한다. glibc 는 넣지 않는다(앱 이미지의 것을 쓴다, glibc 2.34 이상 필요).
-- `bin/il-check`(정적): 앱 이미지 안에서 `bin/il-test` 를 라이브러리를 preload 해 실행해 보고, 되면 `active/<lib>.so` 링크를 만든다. 낮은 glibc·musl 이미지는 링크가 없어 앱이 dfuse 로 그대로 돈다.
+- `bin/il-check`(정적): 앱 이미지 안에서, 그 컨테이너의 환경(`LD_LIBRARY_PATH` 등) 그대로 `bin/il-test` 를 라이브러리를 preload 해 실행한다. il-test 는 라이브러리가 실제로 올라왔는지(`dlopen RTLD_NOLOAD`) 확인한다. 되면 `active/<lib>.so` 링크를 만들고, 안 되면 이전 링크도 지운다. 낮은 glibc·musl 이미지는 링크가 없어 앱이 dfuse 로 그대로 돈다. 한계: 앱 바이너리가 다른 동적 로더(`PT_INTERP`)를 쓰면 il-test 결과와 다를 수 있다.
 - 앱 컨테이너 환경: `LD_PRELOAD=/opt/daos-il/active/libioil.so`, `NA_PLUGIN_PATH=/opt/daos-il/lib/mercury`, `IBV_DRIVERS=/opt/daos-il/lib/libibverbs/libmlx5`(rdma-core 가 `-rdmav*.so` 를 붙인다).
 
 ### versitygw-daos (S3 게이트웨이)

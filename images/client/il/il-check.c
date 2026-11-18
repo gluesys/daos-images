@@ -25,6 +25,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+extern char **environ;
+
 #define CHECK_TIMEOUT 30
 
 static void verdict(const char *msg)
@@ -55,6 +57,14 @@ int main(int argc, char **argv)
 	snprintf(test, sizeof(test), "%s/bin/il-test", argv[1]);
 	snprintf(active, sizeof(active), "%s/active", argv[1]);
 	snprintf(link_to, sizeof(link_to), "%s/%s.so", active, argv[2]);
+	/*
+	 * A link left by an earlier run (a restarted pod keeps its emptyDir) must
+	 * not outlive a failing check: remove it first, and give up if we cannot.
+	 */
+	if (unlink(link_to) != 0 && errno != ENOENT) {
+		verdict("skipped/check-failed stale link");
+		return 0;
+	}
 	if (access(lib, R_OK) != 0) {
 		snprintf(msg, sizeof(msg), "skipped/no-library %s", argv[2]);
 		verdict(msg);
@@ -67,13 +77,20 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (pid == 0) {
-		char *envp[] = {preload, NULL, NULL};
-		char *args[] = {test, NULL};
+		char *args[] = {test, lib, NULL};
 
-		snprintf(preload, sizeof(preload), "LD_PRELOAD=%s", lib);
-		/* il-test exits before any DAOS I/O; keep the library quiet and local. */
-		envp[1] = "D_IL_REPORT=0";
-		execve(test, args, envp);
+		/*
+		 * Run with this container's environment -- the application's image ENV
+		 * plus the variables daos-operator copies from the application container
+		 * -- so LD_LIBRARY_PATH and friends pick libraries the way they will in
+		 * the application, and only LD_PRELOAD replaced.
+		 */
+		unsetenv("LD_PRELOAD");
+		snprintf(preload, sizeof(preload), "%s", lib);
+		setenv("LD_PRELOAD", preload, 1);
+		/* il-test exits before any DAOS I/O; keep the library quiet. */
+		setenv("D_IL_REPORT", "0", 1);
+		execve(test, args, environ);
 		_exit(errno == ENOENT ? 126 : 127);
 	}
 	for (waited = 0; waited < CHECK_TIMEOUT * 10; waited++) {
@@ -98,7 +115,6 @@ int main(int argc, char **argv)
 		verdict("skipped/check-failed mkdir");
 		return 0;
 	}
-	unlink(link_to);
 	/*
 	 * A symlink: a hard link to the root-owned library is refused to a non-root
 	 * user (fs.protected_hardlinks). The bundle's RUNPATH is absolute
