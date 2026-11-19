@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Gluesys Co., Ltd.
+#
+# build-pil4dfs.sh <out.so>: rebuild libpil4dfs.so from the DAOS source of the
+# installed client RPMs with the patches next to this script, against the
+# installed daos-devel. Only the four pil4dfs sources are compiled; everything
+# else (libdaos, libdfs, libgurt...) stays the RPM's. The result exports the
+# same symbols and needs the same libraries as the RPM's libpil4dfs.so.
+#
+# The source tarball is the upstream release tag the RPM was built from
+# (daos-client 2.8.0-6 = v2.8.0 = v2.8.0-rc5, commit 5a25364936), pinned by
+# sha256. DAOS_SRC_URL may point at a mirror of the same file.
+set -euo pipefail
+OUT=${1:?usage: build-pil4dfs.sh <out.so>}
+HERE=$(cd "$(dirname "$0")" && pwd)
+DAOS_SRC_TAG=${DAOS_SRC_TAG:-v2.8.0}
+DAOS_SRC_URL=${DAOS_SRC_URL:-https://github.com/daos-stack/daos/archive/refs/tags/$DAOS_SRC_TAG.tar.gz}
+DAOS_SRC_SHA256=${DAOS_SRC_SHA256:-92c4faf4d07bd450ac77bcc4aa26908223a3c7f1ebb65f1ccabbb1e172b928ca}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+curl -fsSL --retry 3 -o "$work/src.tar.gz" "$DAOS_SRC_URL"
+echo "$DAOS_SRC_SHA256  $work/src.tar.gz" | sha256sum -c -
+tar -xzf "$work/src.tar.gz" -C "$work" --strip-components=1 \
+	--wildcards '*/src/include' '*/src/client/dfuse' '*/src/client/dfs' '*/src/gurt'
+cd "$work"
+for p in "$HERE"/*.patch; do
+	echo "applying $(basename "$p")"
+	patch -p1 --no-backup-if-mismatch < "$p"
+done
+
+src=src/client/dfuse/pil4dfs
+cflags=(-O2 -g -fPIC -D_GNU_SOURCE -Wall -Wno-unused
+	-Isrc/include -Isrc/client/dfs -Isrc/client/dfuse -I$src -Isrc/gurt)
+for f in int_dfs dfs_dcache aio hook; do
+	gcc "${cflags[@]}" -c "$src/$f.c" -o "$work/$f.o"
+done
+gcc -shared -o "$OUT" "$work"/int_dfs.o "$work"/dfs_dcache.o "$work"/aio.o "$work"/hook.o \
+	-lpthread -ldaos -ldfs -lduns -lgurt -ldl -lcapstone -ldaos_common
+
+# Same exported symbols as the RPM's library: a source/RPM mismatch shows up here.
+want=$(nm -D --defined-only /usr/lib64/libpil4dfs.so | awk '{print $3}' | sort | sha256sum)
+got=$(nm -D --defined-only "$OUT" | awk '{print $3}' | sort | sha256sum)
+[ "$want" = "$got" ] || { echo "build-pil4dfs: exported symbols differ from the RPM's" >&2; exit 1; }
+ls -l "$OUT"
