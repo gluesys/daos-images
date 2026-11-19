@@ -10,7 +10,10 @@ DOCKER    ?= docker
 GITLAB_USER ?= $(USER)
 # client: a copy of the DAOS source tarball for libpil4dfs where github.com is not reachable
 # (images/client/il/pil4dfs/build-pil4dfs.sh; empty = the upstream tag on github.com).
+# Passed through the environment (--build-arg NAME takes the value from it) so that a URL with
+# &, ; or spaces reaches the build as one argument.
 DAOS_SRC_URL ?=
+export DAOS_SRC_URL
 ROLES      = server agent client admin
 # versitygw is built from a second repository (exastor/versitygw), so it is not
 # part of ROLES: `make versitygw` fetches that source first.
@@ -24,7 +27,7 @@ base:
 	  --build-arg DAOS_REPO_URL=$(DAOS_REPO_URL) -t $(IMAGE_NSP)/daos-base:$(IMAGE_TAG) images
 $(ROLES): base
 	$(DOCKER) build -f images/$@/Dockerfile --build-arg IMAGE_NSP=$(IMAGE_NSP) --build-arg IMAGE_TAG=$(IMAGE_TAG) \
-	  --build-arg DAOS_VERSION=$(DAOS_VERSION) $(if $(filter client,$@),--build-arg DAOS_SRC_URL=$(DAOS_SRC_URL)) \
+	  --build-arg DAOS_VERSION=$(DAOS_VERSION) $(if $(filter client,$@),--build-arg DAOS_SRC_URL) \
 	  -t $(IMAGE_NSP)/daos-$@:$(IMAGE_TAG) images/$@
 ## versitygw-daos: S3 gateway with the native DAOS backend (daos-operator S3Service).
 ## Source comes from exastor/versitygw; VGW_SRC=<path> builds a local checkout instead.
