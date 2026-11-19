@@ -1,0 +1,43 @@
+pil4dfs: drop the local OID range in a forked child
+
+A forked child kept a copy of each DFS mount's OID range, so files created
+by the parent and by children (bash subshells, external commands, Python
+multiprocessing) got the same OIDs and became one object. Applies on top of
+0001. Not upstream yet.
+
+--- a/src/client/dfuse/pil4dfs/int_dfs.c
++++ b/src/client/dfuse/pil4dfs/int_dfs.c
+@@ -52,6 +52,7 @@
+ #include <daos/common.h>
+ #include <daos/dfs_lib_int.h>
+ 
++#include "dfs_internal.h"
+ #include "hook.h"
+ #include "pil4dfs_int.h"
+ 
+@@ -962,7 +963,7 @@
+ static void
+ child_hdlr(void)
+ {
+-	int rc;
++	int i, rc;
+ 
+ 	/* daos is not initialized yet */
+ 	if (atomic_load_relaxed(&d_daos_inited) == false)
+@@ -971,6 +972,16 @@
+ 	rc = daos_reinit();
+ 	if (rc)
+ 		DL_WARN(rc, "daos_reinit() failed in child process");
++
++	/* The child has a copy of each mount's local OID range. Allocating from it hands out the
++	 * OIDs that the parent and every other child allocate too, and files created by different
++	 * processes end up as one object. Drop the range so that the next oid_gen() allocates a
++	 * new one from the container. Only this thread runs in the child: no lock.
++	 */
++	for (i = 0; i < num_dfs; i++) {
++		if (dfs_list[i].dfs != NULL)
++			dfs_list[i].dfs->oid.hi = dfs_list[i].dfs->last_hi;
++	}
+ 	td_eqh = main_eqh = DAOS_HDL_INVAL;
+ 	context_reset = true;
+ 	d_eq_count    = 0;

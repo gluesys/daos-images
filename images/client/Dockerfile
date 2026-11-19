@@ -14,14 +14,23 @@ RUN dnf -y --allowerasing install daos-client-${DAOS_VERSION}* daos-devel-${DAOS
 # Interception bundle (/opt/daos-il): libioil/libpil4dfs and everything they load, with
 # RUNPATH /opt/daos-il/lib, for daos-operator to inject into application pods whose
 # image is not ours (daos-operator doc/plans/2026-11-19-client-interception.md).
+# libpil4dfs.so is rebuilt from the RPM's source tag with il/pil4dfs/*.patch (shell
+# redirections, daos-stack/daos#19582; files created by forked children sharing one
+# object) and replaces the RPM's copy, so the bundle and this image load the same library.
 # Build tools stay in this layer's dnf transaction and are removed with it.
+# DAOS_SRC_URL: a copy of the source tarball where github.com is not reachable.
+ARG DAOS_SRC_URL=
 COPY il/ /tmp/il/
-RUN dnf -y --enablerepo=crb install gcc glibc-static patchelf \
+RUN dnf -y --enablerepo=crb install gcc glibc-static patchelf patch binutils boost-devel capstone-devel libaio-devel \
+ && DAOS_SRC_URL="$DAOS_SRC_URL" /tmp/il/pil4dfs/build-pil4dfs.sh /tmp/il/libpil4dfs.so \
+ && install -m 0755 /tmp/il/libpil4dfs.so /usr/lib64/libpil4dfs.so \
  && mkdir -p /opt/daos-il/bin \
  && gcc -O2 -static -o /opt/daos-il/bin/il-check /tmp/il/il-check.c \
  && gcc -O2 -o /opt/daos-il/bin/il-test /tmp/il/il-test.c \
  && /tmp/il/il-bundle.sh /opt/daos-il \
- && dnf -y remove gcc glibc-static patchelf && dnf clean all && rm -rf /tmp/il
+ && (cd /tmp/il/pil4dfs && ls *.patch) > /opt/daos-il/PATCHES \
+ && dnf -y remove gcc glibc-static patchelf patch binutils boost-devel capstone-devel libaio-devel \
+ && dnf clean all && rm -rf /tmp/il
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 0755 /usr/local/bin/entrypoint.sh
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
