@@ -6,11 +6,12 @@ dirfd they reached the kernel and failed with EBADF: GNU tar extracts with
 fchownat(dirfd, name, uid, gid, AT_SYMLINK_NOFOLLOW) and failed on every
 entry.
 
-- fchownat() on a single name in a pil4dfs directory (tar's case) runs
-  dfs_chown() on the open directory object, reopened read-write with
-  dfs_dup() since it may be an O_PATH handle, so it acts on the directory the
-  caller opened even after a rename; AT_EMPTY_PATH on a pil4dfs fd is
-  fchown().
+- fchownat(AT_SYMLINK_NOFOLLOW) on a single name in a pil4dfs directory
+  (tar's case) runs dfs_chown() on the open directory object, reopened
+  read-write with dfs_dup() since it may be an O_PATH handle, so it acts on
+  the directory the caller opened even after a rename. A call that follows symlinks goes to
+  dfuse (DFS resolves links only inside the container, the target may be
+  outside the mount). AT_EMPTY_PATH on a pil4dfs fd is fchown().
 - Otherwise a pil4dfs dirfd and the path relative to it become the absolute
   path under the dfuse mount and dfuse serves the call -- the path model
   check_path_with_dirfd() already gives the other *at() calls. An empty path
@@ -35,7 +36,7 @@ Adds three exported symbols. Applies on top of 0002. Not upstream yet.
  static ssize_t (*next_fgetxattr)(int fd, char *name, void *value, size_t size);
  static int (*next_fsetxattr)(int fd, char *name, void *value, size_t size, int flags);
  
-@@ -5809,6 +5813,169 @@ fchown(int fd, uid_t uid, gid_t gid)
+@@ -5809,6 +5813,171 @@ fchown(int fd, uid_t uid, gid_t gid)
  	return 0;
  }
  
@@ -103,10 +104,13 @@ Adds three exported symbols. Applies on top of 0002. Not upstream yet.
 +	if (path[0] == '\0' && (flag & AT_EMPTY_PATH) && fd_directed >= FD_FILE_BASE)
 +		return fchown(dirfd, uid, gid);
 +
-+	/* A name directly in a pil4dfs directory (what tar passes) is changed on the open DFS
-+	 * directory object, so it stays the directory the caller opened even if it was renamed.
++	/* A name directly in a pil4dfs directory with AT_SYMLINK_NOFOLLOW (what tar passes) is
++	 * changed on the open DFS directory object, so it stays the directory the caller opened
++	 * even if it was renamed. A call that follows symlinks goes through dfuse below: DFS
++	 * resolves a link only inside the container, and its target may be outside the mount.
 +	 */
-+	if (fd_directed >= FD_DIR_BASE && fd_directed < (FD_DIR_BASE + MAX_OPENED_DIR) &&
++	if ((flag & AT_SYMLINK_NOFOLLOW) && fd_directed >= FD_DIR_BASE &&
++	    fd_directed < (FD_DIR_BASE + MAX_OPENED_DIR) &&
 +	    path[0] != '\0' && strchr(path, '/') == NULL && strcmp(path, ".") != 0 &&
 +	    strcmp(path, "..") != 0) {
 +		struct dir_obj *dir = dir_list[fd_directed - FD_DIR_BASE];
@@ -117,8 +121,7 @@ Adds three exported symbols. Applies on top of 0002. Not upstream yet.
 +		 */
 +		rc = dfs_dup(dir->dfs_mt->dfs, dir->dir, O_RDWR, &rw_dir);
 +		if (rc == 0) {
-+			rc = dfs_chown(dir->dfs_mt->dfs, rw_dir, path, uid, gid,
-+				       (flag & AT_SYMLINK_NOFOLLOW) ? O_NOFOLLOW : 0);
++			rc = dfs_chown(dir->dfs_mt->dfs, rw_dir, path, uid, gid, O_NOFOLLOW);
 +			dfs_release(rw_dir);
 +		}
 +		if (rc) {
