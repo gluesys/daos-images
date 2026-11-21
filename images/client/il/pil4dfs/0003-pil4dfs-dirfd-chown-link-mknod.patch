@@ -16,6 +16,8 @@ entry.
   check_path_with_dirfd() already gives the other *at() calls. An empty path
   without AT_EMPTY_PATH is ENOENT; linkat(AT_EMPTY_PATH) on a pil4dfs file is
   ENOSYS (no hard links in DFS, what dfuse answers).
+- fchownat() flags other than AT_SYMLINK_NOFOLLOW and AT_EMPTY_PATH are
+  EINVAL, as in libc, since these branches bypass it.
 - Any other dirfd, AT_FDCWD included, goes to libc as before.
 
 Adds three exported symbols. Applies on top of 0002. Not upstream yet.
@@ -33,7 +35,7 @@ Adds three exported symbols. Applies on top of 0002. Not upstream yet.
  static ssize_t (*next_fgetxattr)(int fd, char *name, void *value, size_t size);
  static int (*next_fsetxattr)(int fd, char *name, void *value, size_t size, int flags);
  
-@@ -5809,6 +5813,163 @@ fchown(int fd, uid_t uid, gid_t gid)
+@@ -5809,6 +5813,169 @@ fchown(int fd, uid_t uid, gid_t gid)
  	return 0;
  }
  
@@ -89,6 +91,12 @@ Adds three exported symbols. Applies on top of 0002. Not upstream yet.
 +	}
 +	if (!d_hook_enabled)
 +		return next_fchownat(dirfd, path, uid, gid, flag);
++
++	/* the only flags fchownat() takes; checked here since the branches below bypass libc */
++	if (flag & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) {
++		errno = EINVAL;
++		return -1;
++	}
 +
 +	/* fchownat(fd, "", ..., AT_EMPTY_PATH) is fchown(fd) */
 +	fd_directed = d_get_fd_redirected(dirfd);
