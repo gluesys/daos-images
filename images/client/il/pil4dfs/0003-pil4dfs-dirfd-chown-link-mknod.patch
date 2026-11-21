@@ -1,0 +1,238 @@
+pil4dfs: pass fchownat/linkat/mknodat with a pil4dfs dirfd to dfuse
+
+A directory opened under pil4dfs gets a fake descriptor the kernel does not
+know. fchownat(), linkat() and mknodat() are not intercepted, so with such a
+dirfd they reached the kernel and failed with EBADF: GNU tar extracts with
+fchownat(dirfd, name, uid, gid, AT_SYMLINK_NOFOLLOW) and failed on every
+entry.
+
+- fchownat() on a single name in a pil4dfs directory (tar's case) looks the
+  entry up with O_NOFOLLOW in the open directory object (reopened read-write
+  with dfs_dup(), it may be an O_PATH handle) and sets the owner on that
+  object with dfs_osetattr(), which checks the entry still holds it: it acts
+  on the directory the caller opened even after a rename and never on an
+  entry swapped in meanwhile. Only a symlink that is to be followed goes to
+  dfuse (DFS resolves links only inside the container, the target may be
+  outside the mount). AT_EMPTY_PATH on a pil4dfs fd is fchown().
+- Otherwise a pil4dfs dirfd and the path relative to it become the absolute
+  path under the dfuse mount and dfuse serves the call -- the path model
+  check_path_with_dirfd() already gives the other *at() calls. An empty path
+  without AT_EMPTY_PATH is ENOENT; linkat(AT_EMPTY_PATH) on a pil4dfs file is
+  ENOSYS (no hard links in DFS, what dfuse answers).
+- fchownat() flags other than AT_SYMLINK_NOFOLLOW and AT_EMPTY_PATH are
+  EINVAL, as in libc, since these branches bypass it.
+- Any other dirfd, AT_FDCWD included, goes to libc as before.
+
+Adds three exported symbols. Applies on top of 0002. Not upstream yet.
+
+--- a/src/client/dfuse/pil4dfs/int_dfs.c
++++ b/src/client/dfuse/pil4dfs/int_dfs.c
+@@ -480,6 +480,10 @@ static int (*next_fexecve)(int fd, char *const argv[], char *const envp[]);
+ static pid_t (*next_fork)(void);
+ 
+ static int (*next_fchown)(int fd, uid_t uid, gid_t gid);
++static int (*next_fchownat)(int dirfd, const char *path, uid_t uid, gid_t gid, int flag);
++static int (*next_linkat)(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
++			  int flags);
++static int (*next_mknodat)(int dirfd, const char *path, mode_t mode, dev_t dev);
+ static ssize_t (*next_fgetxattr)(int fd, char *name, void *value, size_t size);
+ static int (*next_fsetxattr)(int fd, char *name, void *value, size_t size, int flags);
+ 
+@@ -5809,6 +5813,197 @@ fchown(int fd, uid_t uid, gid_t gid)
+ 	return 0;
+ }
+ 
++/* The *at() calls below are not intercepted for DFS: they reach dfuse through the kernel. A dirfd
++ * opened under pil4dfs is a fake descriptor the kernel does not know (EBADF), so such a dirfd and
++ * a path relative to it are turned into the absolute path of the directory under the dfuse mount,
++ * the same path model check_path_with_dirfd() gives every other *at() call here. Any other dirfd,
++ * AT_FDCWD included, goes to libc unchanged. An empty path is ENOENT: callers handle AT_EMPTY_PATH
++ * themselves. Returns 1 with *out set (free it) when rewritten, 0 to pass the call through, -1
++ * with errno set on error.
++ */
++static int
++dirfd_to_path(int dirfd, const char *path, char **out)
++{
++	int fd_directed, len;
++
++	*out        = NULL;
++	fd_directed = d_get_fd_redirected(dirfd);
++	if (fd_directed < FD_DIR_BASE || path[0] == '/')
++		return 0;
++	if (fd_directed >= (FD_DIR_BASE + MAX_OPENED_DIR)) {
++		errno = EBADF;
++		return -1;
++	}
++	if (path[0] == '\0') {
++		errno = ENOENT;
++		return -1;
++	}
++	len = asprintf(out, "%s/%s", dir_list[fd_directed - FD_DIR_BASE]->path, path);
++	if (len < 0) {
++		*out  = NULL;
++		errno = ENOMEM;
++		return -1;
++	}
++	if (len >= DFS_MAX_PATH) {
++		free(*out);
++		*out  = NULL;
++		errno = ENAMETOOLONG;
++		return -1;
++	}
++	return 1;
++}
++
++int
++fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flag)
++{
++	char *full_path;
++	int   rc, error, fd_directed;
++
++	if (next_fchownat == NULL) {
++		next_fchownat = dlsym(RTLD_NEXT, "fchownat");
++		D_ASSERT(next_fchownat != NULL);
++	}
++	if (!d_hook_enabled)
++		return next_fchownat(dirfd, path, uid, gid, flag);
++
++	/* the only flags fchownat() takes; checked here since the branches below bypass libc */
++	if (flag & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) {
++		errno = EINVAL;
++		return -1;
++	}
++
++	/* fchownat(fd, "", ..., AT_EMPTY_PATH) is fchown(fd) */
++	fd_directed = d_get_fd_redirected(dirfd);
++	if (path[0] == '\0' && (flag & AT_EMPTY_PATH) && fd_directed >= FD_FILE_BASE)
++		return fchown(dirfd, uid, gid);
++
++	/* A name directly in a pil4dfs directory (what tar passes) is changed on the open DFS
++	 * directory object, so it stays the directory the caller opened even if it was renamed.
++	 * Only a symlink to be followed goes through dfuse below: DFS resolves a link only inside
++	 * the container, and its target may be outside the mount.
++	 */
++	if (fd_directed >= FD_DIR_BASE && fd_directed < (FD_DIR_BASE + MAX_OPENED_DIR) &&
++	    path[0] != '\0' && strchr(path, '/') == NULL && strcmp(path, ".") != 0 &&
++	    strcmp(path, "..") != 0) {
++		struct dir_obj *dir         = dir_list[fd_directed - FD_DIR_BASE];
++		bool            follow_link = false;
++		dfs_obj_t      *rw_dir, *obj;
++		mode_t          mode = 0;
++
++		/* the directory may have been opened read-only (O_PATH); updating an entry
++		 * needs a read-write handle on the same object
++		 */
++		rc = dfs_dup(dir->dfs_mt->dfs, dir->dir, O_RDWR, &rw_dir);
++		if (rc == 0) {
++			rc = dfs_lookup_rel(dir->dfs_mt->dfs, rw_dir, path, O_RDWR | O_NOFOLLOW,
++					    &obj, &mode, NULL);
++			dfs_release(rw_dir);
++		}
++		if (rc == 0) {
++			follow_link = S_ISLNK(mode) && !(flag & AT_SYMLINK_NOFOLLOW);
++			/* set the owner on the object just looked up, not by name again:
++			 * dfs_osetattr() checks the entry still holds it, so an entry swapped
++			 * in meanwhile is never changed
++			 */
++			if (!follow_link) {
++				struct stat st = {0};
++				int         set = 0;
++
++				if (uid != (uid_t)-1) {
++					st.st_uid = uid;
++					set |= DFS_SET_ATTR_UID;
++				}
++				if (gid != (gid_t)-1) {
++					st.st_gid = gid;
++					set |= DFS_SET_ATTR_GID;
++				}
++				if (set)
++					rc = dfs_osetattr(dir->dfs_mt->dfs, obj, &st, set);
++			}
++			dfs_release(obj);
++		}
++		if (rc) {
++			errno = rc;
++			return -1;
++		}
++		if (!follow_link)
++			return 0;
++	}
++
++	rc = dirfd_to_path(dirfd, path, &full_path);
++	if (rc <= 0)
++		return rc < 0 ? -1 : next_fchownat(dirfd, path, uid, gid, flag);
++	rc    = next_fchownat(AT_FDCWD, full_path, uid, gid, flag & ~AT_EMPTY_PATH);
++	error = errno;
++	free(full_path);
++	errno = error;
++	return rc;
++}
++
++int
++linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags)
++{
++	char *old_full, *new_full;
++	int   rc_old, rc_new, rc, error;
++
++	if (next_linkat == NULL) {
++		next_linkat = dlsym(RTLD_NEXT, "linkat");
++		D_ASSERT(next_linkat != NULL);
++	}
++	if (!d_hook_enabled)
++		return next_linkat(olddirfd, oldpath, newdirfd, newpath, flags);
++
++	/* linkat(fd, "", ..., AT_EMPTY_PATH) on a pil4dfs file: DFS has no hard links, and dfuse
++	 * answers ENOSYS for any linkat
++	 */
++	if (oldpath[0] == '\0' && (flags & AT_EMPTY_PATH) &&
++	    d_get_fd_redirected(olddirfd) >= FD_FILE_BASE) {
++		errno = ENOSYS;
++		return -1;
++	}
++
++	rc_old = dirfd_to_path(olddirfd, oldpath, &old_full);
++	if (rc_old < 0)
++		return -1;
++	rc_new = dirfd_to_path(newdirfd, newpath, &new_full);
++	if (rc_new < 0) {
++		error = errno;
++		free(old_full);
++		errno = error;
++		return -1;
++	}
++	rc    = next_linkat(rc_old ? AT_FDCWD : olddirfd, rc_old ? old_full : oldpath,
++			    rc_new ? AT_FDCWD : newdirfd, rc_new ? new_full : newpath, flags);
++	error = errno;
++	free(old_full);
++	free(new_full);
++	errno = error;
++	return rc;
++}
++
++int
++mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
++{
++	char *full_path;
++	int   rc, error;
++
++	if (next_mknodat == NULL) {
++		next_mknodat = dlsym(RTLD_NEXT, "mknodat");
++		D_ASSERT(next_mknodat != NULL);
++	}
++	if (!d_hook_enabled)
++		return next_mknodat(dirfd, path, mode, dev);
++
++	rc = dirfd_to_path(dirfd, path, &full_path);
++	if (rc <= 0)
++		return rc < 0 ? -1 : next_mknodat(dirfd, path, mode, dev);
++	rc    = next_mknodat(AT_FDCWD, full_path, mode, dev);
++	error = errno;
++	free(full_path);
++	errno = error;
++	return rc;
++}
++
+ ssize_t
+ fgetxattr(int fd, char *name, void *value, size_t size)
+ {

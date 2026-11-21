@@ -1,0 +1,57 @@
+pil4dfs: honour AT_SYMLINK_NOFOLLOW in fchmodat()
+
+chmod_with_flag() turned AT_SYMLINK_NOFOLLOW into O_NOFOLLOW and then never
+used it, and dfs_chmod() always follows a symlink: fchmodat(...,
+AT_SYMLINK_NOFOLLOW) on a symlink changed the target, or failed with ENOENT
+("Failed to lookup symlink") when the target did not exist yet -- GNU tar
+in D_IL_COMPATIBLE mode reported every relative symlink it extracted.
+
+With AT_SYMLINK_NOFOLLOW the entry is looked up with O_NOFOLLOW: a symlink
+fails with EOPNOTSUPP, as on Linux, which tar ignores; anything else gets
+its mode through dfs_osetattr() on that object, which checks the entry
+still holds it, so a symlink swapped in after the lookup is never followed.
+Applies on top of 0003. Not upstream yet.
+
+--- a/src/client/dfuse/pil4dfs/int_dfs.c
++++ b/src/client/dfuse/pil4dfs/int_dfs.c
+@@ -5661,9 +5661,37 @@ chmod_with_flag(const char *path, mode_t mode, int flag)
+ 	if (!is_target_path)
+ 		goto out_org;
+ 
+-	/* POSIX API uses AT_SYMLINK_NOFOLLOW; DFS dfs_lookup() uses O_NOFOLLOW. */
+-	if (flag & AT_SYMLINK_NOFOLLOW)
+-		flag |= O_NOFOLLOW;
++	/* dfs_chmod() always follows a symlink, so AT_SYMLINK_NOFOLLOW has to be honoured here:
++	 * Linux cannot change a symlink's mode and fails with EOPNOTSUPP, which callers such as
++	 * GNU tar expect. Following it instead fails with ENOENT for a dangling or not yet
++	 * created target, or changes the target. The mode is set on the object the O_NOFOLLOW
++	 * lookup returned, not by name again: dfs_osetattr() checks that the entry still holds
++	 * that object, so a symlink swapped in meanwhile is never followed.
++	 */
++	if ((flag & AT_SYMLINK_NOFOLLOW) && !(!parent && (strncmp(item_name, "/", 2) == 0))) {
++		dfs_obj_t  *obj;
++		mode_t      obj_mode;
++		struct stat st = {0};
++
++		rc = dfs_lookup_rel(dfs_mt->dfs, drec2obj(parent), item_name, O_RDWR | O_NOFOLLOW,
++				    &obj, &obj_mode, NULL);
++		if (rc)
++			D_GOTO(out_err, rc);
++		if (S_ISLNK(obj_mode))
++			rc = EOPNOTSUPP;
++		else if ((mode & S_IFMT) && (mode & S_IFMT) != (obj_mode & S_IFMT))
++			rc = EINVAL;
++		else {
++			st.st_mode = (obj_mode & S_IFMT) | (mode & ~S_IFMT);
++			rc         = dfs_osetattr(dfs_mt->dfs, obj, &st, DFS_SET_ATTR_MODE);
++		}
++		dfs_release(obj);
++		if (rc)
++			D_GOTO(out_err, rc);
++		drec_decref(dfs_mt->dcache, parent);
++		FREE(parent_dir);
++		return 0;
++	}
+ 	if (!parent && (strncmp(item_name, "/", 2) == 0))
+ 		rc = dfs_chmod(dfs_mt->dfs, NULL, NULL, mode);
+ 	else
