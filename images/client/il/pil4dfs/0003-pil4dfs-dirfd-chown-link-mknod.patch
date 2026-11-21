@@ -4,10 +4,21 @@ A directory opened under pil4dfs gets a fake descriptor the kernel does not
 know. fchownat(), linkat() and mknodat() are not intercepted, so with such a
 dirfd they reached the kernel and failed with EBADF: GNU tar extracts with
 fchownat(dirfd, name, uid, gid, AT_SYMLINK_NOFOLLOW) and failed on every
-entry. These calls now rewrite a pil4dfs dirfd and the path relative to it
-into the absolute path under the dfuse mount and let dfuse serve them, as
-fchown() already does for directories; any other dirfd goes to libc as
-before. Adds three exported symbols. Applies on top of 0002. Not upstream yet.
+entry.
+
+- fchownat() on a single name in a pil4dfs directory (tar's case) runs
+  dfs_chown() on the open directory object, reopened read-write with
+  dfs_dup() since it may be an O_PATH handle, so it acts on the directory the
+  caller opened even after a rename; AT_EMPTY_PATH on a pil4dfs fd is
+  fchown().
+- Otherwise a pil4dfs dirfd and the path relative to it become the absolute
+  path under the dfuse mount and dfuse serves the call -- the path model
+  check_path_with_dirfd() already gives the other *at() calls. An empty path
+  without AT_EMPTY_PATH is ENOENT; linkat(AT_EMPTY_PATH) on a pil4dfs file is
+  ENOSYS (no hard links in DFS, what dfuse answers).
+- Any other dirfd, AT_FDCWD included, goes to libc as before.
+
+Adds three exported symbols. Applies on top of 0002. Not upstream yet.
 
 --- a/src/client/dfuse/pil4dfs/int_dfs.c
 +++ b/src/client/dfuse/pil4dfs/int_dfs.c
@@ -22,15 +33,17 @@ before. Adds three exported symbols. Applies on top of 0002. Not upstream yet.
  static ssize_t (*next_fgetxattr)(int fd, char *name, void *value, size_t size);
  static int (*next_fsetxattr)(int fd, char *name, void *value, size_t size, int flags);
  
-@@ -5809,6 +5813,126 @@ fchown(int fd, uid_t uid, gid_t gid)
+@@ -5809,6 +5813,163 @@ fchown(int fd, uid_t uid, gid_t gid)
  	return 0;
  }
  
 +/* The *at() calls below are not intercepted for DFS: they reach dfuse through the kernel. A dirfd
 + * opened under pil4dfs is a fake descriptor the kernel does not know (EBADF), so such a dirfd and
-+ * a path relative to it are turned into the absolute path of the directory under the dfuse mount.
-+ * Any other dirfd, AT_FDCWD included, goes to libc unchanged. Returns 1 with *out set (free it)
-+ * when rewritten, 0 to pass the call through, -1 with errno set on error.
++ * a path relative to it are turned into the absolute path of the directory under the dfuse mount,
++ * the same path model check_path_with_dirfd() gives every other *at() call here. Any other dirfd,
++ * AT_FDCWD included, goes to libc unchanged. An empty path is ENOENT: callers handle AT_EMPTY_PATH
++ * themselves. Returns 1 with *out set (free it) when rewritten, 0 to pass the call through, -1
++ * with errno set on error.
 + */
 +static int
 +dirfd_to_path(int dirfd, const char *path, char **out)
@@ -45,10 +58,11 @@ before. Adds three exported symbols. Applies on top of 0002. Not upstream yet.
 +		errno = EBADF;
 +		return -1;
 +	}
-+	if (path[0] == '\0')
-+		len = asprintf(out, "%s", dir_list[fd_directed - FD_DIR_BASE]->path);
-+	else
-+		len = asprintf(out, "%s/%s", dir_list[fd_directed - FD_DIR_BASE]->path, path);
++	if (path[0] == '\0') {
++		errno = ENOENT;
++		return -1;
++	}
++	len = asprintf(out, "%s/%s", dir_list[fd_directed - FD_DIR_BASE]->path, path);
 +	if (len < 0) {
 +		*out  = NULL;
 +		errno = ENOMEM;
@@ -67,7 +81,7 @@ before. Adds three exported symbols. Applies on top of 0002. Not upstream yet.
 +fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flag)
 +{
 +	char *full_path;
-+	int   rc, error;
++	int   rc, error, fd_directed;
 +
 +	if (next_fchownat == NULL) {
 +		next_fchownat = dlsym(RTLD_NEXT, "fchownat");
@@ -77,9 +91,34 @@ before. Adds three exported symbols. Applies on top of 0002. Not upstream yet.
 +		return next_fchownat(dirfd, path, uid, gid, flag);
 +
 +	/* fchownat(fd, "", ..., AT_EMPTY_PATH) is fchown(fd) */
-+	if (path[0] == '\0' && (flag & AT_EMPTY_PATH) &&
-+	    d_get_fd_redirected(dirfd) >= FD_FILE_BASE)
++	fd_directed = d_get_fd_redirected(dirfd);
++	if (path[0] == '\0' && (flag & AT_EMPTY_PATH) && fd_directed >= FD_FILE_BASE)
 +		return fchown(dirfd, uid, gid);
++
++	/* A name directly in a pil4dfs directory (what tar passes) is changed on the open DFS
++	 * directory object, so it stays the directory the caller opened even if it was renamed.
++	 */
++	if (fd_directed >= FD_DIR_BASE && fd_directed < (FD_DIR_BASE + MAX_OPENED_DIR) &&
++	    path[0] != '\0' && strchr(path, '/') == NULL && strcmp(path, ".") != 0 &&
++	    strcmp(path, "..") != 0) {
++		struct dir_obj *dir = dir_list[fd_directed - FD_DIR_BASE];
++		dfs_obj_t      *rw_dir;
++
++		/* the directory may have been opened read-only (O_PATH); updating an entry
++		 * needs a read-write handle on the same object
++		 */
++		rc = dfs_dup(dir->dfs_mt->dfs, dir->dir, O_RDWR, &rw_dir);
++		if (rc == 0) {
++			rc = dfs_chown(dir->dfs_mt->dfs, rw_dir, path, uid, gid,
++				       (flag & AT_SYMLINK_NOFOLLOW) ? O_NOFOLLOW : 0);
++			dfs_release(rw_dir);
++		}
++		if (rc) {
++			errno = rc;
++			return -1;
++		}
++		return 0;
++	}
 +
 +	rc = dirfd_to_path(dirfd, path, &full_path);
 +	if (rc <= 0)
@@ -103,6 +142,15 @@ before. Adds three exported symbols. Applies on top of 0002. Not upstream yet.
 +	}
 +	if (!d_hook_enabled)
 +		return next_linkat(olddirfd, oldpath, newdirfd, newpath, flags);
++
++	/* linkat(fd, "", ..., AT_EMPTY_PATH) on a pil4dfs file: DFS has no hard links, and dfuse
++	 * answers ENOSYS for any linkat
++	 */
++	if (oldpath[0] == '\0' && (flags & AT_EMPTY_PATH) &&
++	    d_get_fd_redirected(olddirfd) >= FD_FILE_BASE) {
++		errno = ENOSYS;
++		return -1;
++	}
 +
 +	rc_old = dirfd_to_path(olddirfd, oldpath, &old_full);
 +	if (rc_old < 0)
