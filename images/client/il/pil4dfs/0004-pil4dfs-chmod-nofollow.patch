@@ -1,0 +1,39 @@
+pil4dfs: honour AT_SYMLINK_NOFOLLOW in fchmodat()
+
+chmod_with_flag() turned AT_SYMLINK_NOFOLLOW into O_NOFOLLOW and then never
+used it, and dfs_chmod() always follows a symlink: fchmodat(...,
+AT_SYMLINK_NOFOLLOW) on a symlink changed the target, or failed with ENOENT
+("Failed to lookup symlink") when the target did not exist yet -- GNU tar
+in D_IL_COMPATIBLE mode reported every relative symlink it extracted. A
+symlink now fails with EOPNOTSUPP, as on Linux, which tar ignores. Applies
+on top of 0003. Not upstream yet.
+
+--- a/src/client/dfuse/pil4dfs/int_dfs.c
++++ b/src/client/dfuse/pil4dfs/int_dfs.c
+@@ -5661,9 +5661,23 @@ chmod_with_flag(const char *path, mode_t mode, int flag)
+ 	if (!is_target_path)
+ 		goto out_org;
+ 
+-	/* POSIX API uses AT_SYMLINK_NOFOLLOW; DFS dfs_lookup() uses O_NOFOLLOW. */
+-	if (flag & AT_SYMLINK_NOFOLLOW)
+-		flag |= O_NOFOLLOW;
++	/* dfs_chmod() always follows a symlink, so AT_SYMLINK_NOFOLLOW has to be honoured here:
++	 * Linux cannot change a symlink's mode and fails with EOPNOTSUPP, which callers such as
++	 * GNU tar expect. Following it instead fails with ENOENT for a dangling or not yet
++	 * created target, or changes the target.
++	 */
++	if ((flag & AT_SYMLINK_NOFOLLOW) && !(!parent && (strncmp(item_name, "/", 2) == 0))) {
++		dfs_obj_t *obj;
++		mode_t     obj_mode;
++
++		rc = dfs_lookup_rel(dfs_mt->dfs, drec2obj(parent), item_name, O_RDONLY | O_NOFOLLOW,
++				    &obj, &obj_mode, NULL);
++		if (rc)
++			D_GOTO(out_err, rc);
++		dfs_release(obj);
++		if (S_ISLNK(obj_mode))
++			D_GOTO(out_err, rc = EOPNOTSUPP);
++	}
+ 	if (!parent && (strncmp(item_name, "/", 2) == 0))
+ 		rc = dfs_chmod(dfs_mt->dfs, NULL, NULL, mode);
+ 	else

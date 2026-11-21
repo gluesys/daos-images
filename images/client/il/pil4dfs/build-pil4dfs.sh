@@ -6,7 +6,7 @@
 # installed client RPMs with the patches next to this script, against the
 # installed daos-devel. Only the four pil4dfs sources are compiled; everything
 # else (libdaos, libdfs, libgurt...) stays the RPM's. The result exports the
-# same symbols and needs the same libraries as the RPM's libpil4dfs.so.
+# RPM's libpil4dfs.so symbols plus ADDED_SYMBOLS and needs the same libraries.
 #
 # The source tarball is the upstream release tag the RPM was built from
 # (daos-client 2.8.0-6 = v2.8.0 = v2.8.0-rc5, commit 5a25364936), pinned by
@@ -39,8 +39,15 @@ done
 gcc -shared -o "$OUT" "$work"/int_dfs.o "$work"/dfs_dcache.o "$work"/aio.o "$work"/hook.o \
 	-lpthread -ldaos -ldfs -lduns -lgurt -ldl -lcapstone -ldaos_common
 
-# Same exported symbols as the RPM's library: a source/RPM mismatch shows up here.
-want=$(nm -D --defined-only /usr/lib64/libpil4dfs.so | awk '{print $3}' | sort | sha256sum)
+# Same exported symbols as the RPM's library plus the calls the patches add
+# (0003): a source/RPM mismatch shows up here.
+ADDED_SYMBOLS="fchownat linkat mknodat"
+want=$({ nm -D --defined-only /usr/lib64/libpil4dfs.so | awk '{print $3}'; printf '%s\n' $ADDED_SYMBOLS; } | sort | sha256sum)
 got=$(nm -D --defined-only "$OUT" | awk '{print $3}' | sort | sha256sum)
-[ "$want" = "$got" ] || { echo "build-pil4dfs: exported symbols differ from the RPM's" >&2; exit 1; }
+[ "$want" = "$got" ] || {
+	echo "build-pil4dfs: exported symbols differ from the RPM's plus $ADDED_SYMBOLS" >&2
+	diff <({ nm -D --defined-only /usr/lib64/libpil4dfs.so | awk '{print $3}'; printf '%s\n' $ADDED_SYMBOLS; } | sort) \
+		<(nm -D --defined-only "$OUT" | awk '{print $3}' | sort) >&2 || true
+	exit 1
+}
 ls -l "$OUT"

@@ -1,0 +1,151 @@
+pil4dfs: pass fchownat/linkat/mknodat with a pil4dfs dirfd to dfuse
+
+A directory opened under pil4dfs gets a fake descriptor the kernel does not
+know. fchownat(), linkat() and mknodat() are not intercepted, so with such a
+dirfd they reached the kernel and failed with EBADF: GNU tar extracts with
+fchownat(dirfd, name, uid, gid, AT_SYMLINK_NOFOLLOW) and failed on every
+entry. These calls now rewrite a pil4dfs dirfd and the path relative to it
+into the absolute path under the dfuse mount and let dfuse serve them, as
+fchown() already does for directories; any other dirfd goes to libc as
+before. Adds three exported symbols. Applies on top of 0002. Not upstream yet.
+
+--- a/src/client/dfuse/pil4dfs/int_dfs.c
++++ b/src/client/dfuse/pil4dfs/int_dfs.c
+@@ -480,6 +480,10 @@ static int (*next_fexecve)(int fd, char *const argv[], char *const envp[]);
+ static pid_t (*next_fork)(void);
+ 
+ static int (*next_fchown)(int fd, uid_t uid, gid_t gid);
++static int (*next_fchownat)(int dirfd, const char *path, uid_t uid, gid_t gid, int flag);
++static int (*next_linkat)(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
++			  int flags);
++static int (*next_mknodat)(int dirfd, const char *path, mode_t mode, dev_t dev);
+ static ssize_t (*next_fgetxattr)(int fd, char *name, void *value, size_t size);
+ static int (*next_fsetxattr)(int fd, char *name, void *value, size_t size, int flags);
+ 
+@@ -5809,6 +5813,126 @@ fchown(int fd, uid_t uid, gid_t gid)
+ 	return 0;
+ }
+ 
++/* The *at() calls below are not intercepted for DFS: they reach dfuse through the kernel. A dirfd
++ * opened under pil4dfs is a fake descriptor the kernel does not know (EBADF), so such a dirfd and
++ * a path relative to it are turned into the absolute path of the directory under the dfuse mount.
++ * Any other dirfd, AT_FDCWD included, goes to libc unchanged. Returns 1 with *out set (free it)
++ * when rewritten, 0 to pass the call through, -1 with errno set on error.
++ */
++static int
++dirfd_to_path(int dirfd, const char *path, char **out)
++{
++	int fd_directed, len;
++
++	*out        = NULL;
++	fd_directed = d_get_fd_redirected(dirfd);
++	if (fd_directed < FD_DIR_BASE || path[0] == '/')
++		return 0;
++	if (fd_directed >= (FD_DIR_BASE + MAX_OPENED_DIR)) {
++		errno = EBADF;
++		return -1;
++	}
++	if (path[0] == '\0')
++		len = asprintf(out, "%s", dir_list[fd_directed - FD_DIR_BASE]->path);
++	else
++		len = asprintf(out, "%s/%s", dir_list[fd_directed - FD_DIR_BASE]->path, path);
++	if (len < 0) {
++		*out  = NULL;
++		errno = ENOMEM;
++		return -1;
++	}
++	if (len >= DFS_MAX_PATH) {
++		free(*out);
++		*out  = NULL;
++		errno = ENAMETOOLONG;
++		return -1;
++	}
++	return 1;
++}
++
++int
++fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flag)
++{
++	char *full_path;
++	int   rc, error;
++
++	if (next_fchownat == NULL) {
++		next_fchownat = dlsym(RTLD_NEXT, "fchownat");
++		D_ASSERT(next_fchownat != NULL);
++	}
++	if (!d_hook_enabled)
++		return next_fchownat(dirfd, path, uid, gid, flag);
++
++	/* fchownat(fd, "", ..., AT_EMPTY_PATH) is fchown(fd) */
++	if (path[0] == '\0' && (flag & AT_EMPTY_PATH) &&
++	    d_get_fd_redirected(dirfd) >= FD_FILE_BASE)
++		return fchown(dirfd, uid, gid);
++
++	rc = dirfd_to_path(dirfd, path, &full_path);
++	if (rc <= 0)
++		return rc < 0 ? -1 : next_fchownat(dirfd, path, uid, gid, flag);
++	rc    = next_fchownat(AT_FDCWD, full_path, uid, gid, flag & ~AT_EMPTY_PATH);
++	error = errno;
++	free(full_path);
++	errno = error;
++	return rc;
++}
++
++int
++linkat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath, int flags)
++{
++	char *old_full, *new_full;
++	int   rc_old, rc_new, rc, error;
++
++	if (next_linkat == NULL) {
++		next_linkat = dlsym(RTLD_NEXT, "linkat");
++		D_ASSERT(next_linkat != NULL);
++	}
++	if (!d_hook_enabled)
++		return next_linkat(olddirfd, oldpath, newdirfd, newpath, flags);
++
++	rc_old = dirfd_to_path(olddirfd, oldpath, &old_full);
++	if (rc_old < 0)
++		return -1;
++	rc_new = dirfd_to_path(newdirfd, newpath, &new_full);
++	if (rc_new < 0) {
++		error = errno;
++		free(old_full);
++		errno = error;
++		return -1;
++	}
++	rc    = next_linkat(rc_old ? AT_FDCWD : olddirfd, rc_old ? old_full : oldpath,
++			    rc_new ? AT_FDCWD : newdirfd, rc_new ? new_full : newpath, flags);
++	error = errno;
++	free(old_full);
++	free(new_full);
++	errno = error;
++	return rc;
++}
++
++int
++mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
++{
++	char *full_path;
++	int   rc, error;
++
++	if (next_mknodat == NULL) {
++		next_mknodat = dlsym(RTLD_NEXT, "mknodat");
++		D_ASSERT(next_mknodat != NULL);
++	}
++	if (!d_hook_enabled)
++		return next_mknodat(dirfd, path, mode, dev);
++
++	rc = dirfd_to_path(dirfd, path, &full_path);
++	if (rc <= 0)
++		return rc < 0 ? -1 : next_mknodat(dirfd, path, mode, dev);
++	rc    = next_mknodat(AT_FDCWD, full_path, mode, dev);
++	error = errno;
++	free(full_path);
++	errno = error;
++	return rc;
++}
++
+ ssize_t
+ fgetxattr(int fd, char *name, void *value, size_t size)
+ {
