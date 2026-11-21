@@ -6,12 +6,14 @@ dirfd they reached the kernel and failed with EBADF: GNU tar extracts with
 fchownat(dirfd, name, uid, gid, AT_SYMLINK_NOFOLLOW) and failed on every
 entry.
 
-- fchownat() on a single name in a pil4dfs directory (tar's case) runs
-  dfs_chown() on the open directory object, reopened read-write with
-  dfs_dup() since it may be an O_PATH handle, so it acts on the directory the
-  caller opened even after a rename. Only a symlink that is to be followed
-  goes to dfuse (DFS resolves links only inside the container, the target
-  may be outside the mount). AT_EMPTY_PATH on a pil4dfs fd is fchown().
+- fchownat() on a single name in a pil4dfs directory (tar's case) looks the
+  entry up with O_NOFOLLOW in the open directory object (reopened read-write
+  with dfs_dup(), it may be an O_PATH handle) and sets the owner on that
+  object with dfs_osetattr(), which checks the entry still holds it: it acts
+  on the directory the caller opened even after a rename and never on an
+  entry swapped in meanwhile. Only a symlink that is to be followed goes to
+  dfuse (DFS resolves links only inside the container, the target may be
+  outside the mount). AT_EMPTY_PATH on a pil4dfs fd is fchown().
 - Otherwise a pil4dfs dirfd and the path relative to it become the absolute
   path under the dfuse mount and dfuse serves the call -- the path model
   check_path_with_dirfd() already gives the other *at() calls. An empty path
@@ -36,7 +38,7 @@ Adds three exported symbols. Applies on top of 0002. Not upstream yet.
  static ssize_t (*next_fgetxattr)(int fd, char *name, void *value, size_t size);
  static int (*next_fsetxattr)(int fd, char *name, void *value, size_t size, int flags);
  
-@@ -5809,6 +5813,182 @@ fchown(int fd, uid_t uid, gid_t gid)
+@@ -5809,6 +5813,197 @@ fchown(int fd, uid_t uid, gid_t gid)
  	return 0;
  }
  
@@ -115,24 +117,39 @@ Adds three exported symbols. Applies on top of 0002. Not upstream yet.
 +		struct dir_obj *dir         = dir_list[fd_directed - FD_DIR_BASE];
 +		bool            follow_link = false;
 +		dfs_obj_t      *rw_dir, *obj;
-+		mode_t          mode;
++		mode_t          mode = 0;
 +
 +		/* the directory may have been opened read-only (O_PATH); updating an entry
 +		 * needs a read-write handle on the same object
 +		 */
 +		rc = dfs_dup(dir->dfs_mt->dfs, dir->dir, O_RDWR, &rw_dir);
 +		if (rc == 0) {
-+			if (!(flag & AT_SYMLINK_NOFOLLOW)) {
-+				rc = dfs_lookup_rel(dir->dfs_mt->dfs, rw_dir, path,
-+						    O_RDONLY | O_NOFOLLOW, &obj, &mode, NULL);
-+				if (rc == 0) {
-+					dfs_release(obj);
-+					follow_link = S_ISLNK(mode);
-+				}
-+			}
-+			if (rc == 0 && !follow_link)
-+				rc = dfs_chown(dir->dfs_mt->dfs, rw_dir, path, uid, gid, O_NOFOLLOW);
++			rc = dfs_lookup_rel(dir->dfs_mt->dfs, rw_dir, path, O_RDWR | O_NOFOLLOW,
++					    &obj, &mode, NULL);
 +			dfs_release(rw_dir);
++		}
++		if (rc == 0) {
++			follow_link = S_ISLNK(mode) && !(flag & AT_SYMLINK_NOFOLLOW);
++			/* set the owner on the object just looked up, not by name again:
++			 * dfs_osetattr() checks the entry still holds it, so an entry swapped
++			 * in meanwhile is never changed
++			 */
++			if (!follow_link) {
++				struct stat st = {0};
++				int         set = 0;
++
++				if (uid != (uid_t)-1) {
++					st.st_uid = uid;
++					set |= DFS_SET_ATTR_UID;
++				}
++				if (gid != (gid_t)-1) {
++					st.st_gid = gid;
++					set |= DFS_SET_ATTR_GID;
++				}
++				if (set)
++					rc = dfs_osetattr(dir->dfs_mt->dfs, obj, &st, set);
++			}
++			dfs_release(obj);
 +		}
 +		if (rc) {
 +			errno = rc;
