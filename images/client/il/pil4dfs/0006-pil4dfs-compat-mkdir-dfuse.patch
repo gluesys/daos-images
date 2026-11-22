@@ -1,0 +1,28 @@
+pil4dfs: create directories through dfuse in compatible mode
+
+In D_IL_COMPATIBLE mode open() goes through dfuse, but mkdir() and
+mkdirat() still created the directory through DFS. When an open() of the
+name had failed first, dfuse kept the negative entry it cached for that
+lookup and later opens under the new directory failed with ENOENT: GNU tar
+creating a parent directory missing from the archive reported "Cannot
+open: No such file or directory" for every member below it.
+
+In compatible mode mkdir() goes to libc, so dfuse creates the directory
+and replaces its cached entry. The default mode is unchanged. Applies on
+top of 0005. Not upstream yet.
+
+--- a/src/client/dfuse/pil4dfs/int_dfs.c
++++ b/src/client/dfuse/pil4dfs/int_dfs.c
+@@ -4712,6 +4712,12 @@ mkdir(const char *path, mode_t mode)
+ 		D_GOTO(out_err, rc);
+ 	if (!is_target_path)
+ 		goto out_org;
++	/* In compatible mode open() goes through dfuse, so a directory has to be created through
++	 * dfuse too: one made through DFS stays hidden behind the negative entry dfuse cached when
++	 * an earlier open() of the same name failed (GNU tar creating a missing parent directory).
++	 */
++	if (d_compatible_mode)
++		goto out_org;
+ 	atomic_fetch_add_relaxed(&num_mkdir, 1);
+ 
+ 	if (!parent && (strncmp(item_name, "/", 2) == 0))

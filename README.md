@@ -24,11 +24,12 @@ make save                # 에어갭 tar + sha256 + load 스크립트
 `daos-client` 에는 daos-operator 가 앱 파드에 주입하는 묶음이 들어 있다(daos-operator `doc/plans/2026-11-19-client-interception.md`).
 - `lib/`: `libioil.so`·`libpil4dfs.so` 와 이들이 쓰는 비 glibc 라이브러리, `lib/mercury/libna_plugin_ofi.so`, `lib/libibverbs/*-rdmav*.so`. RUNPATH 는 `/opt/daos-il/lib` 고정이라 앱 컨테이너의 같은 경로에 마운트해야 한다. glibc 는 넣지 않는다(앱 이미지의 것을 쓴다, glibc 2.34 이상 필요).
 - `bin/il-check`(정적): 앱 이미지 안에서, 그 컨테이너의 환경(`LD_LIBRARY_PATH` 등) 그대로 `bin/il-test` 를 라이브러리를 preload 해 실행한다. il-test 는 라이브러리가 실제로 올라왔는지(`dlopen RTLD_NOLOAD`) 확인한다. 되면 `active/<lib>.so` 링크를 만들고, 안 되면 이전 링크도 지운다. 낮은 glibc·musl 이미지는 링크가 없어 앱이 dfuse 로 그대로 돈다. 한계: 앱 바이너리가 다른 동적 로더(`PT_INTERP`)를 쓰면 il-test 결과와 다를 수 있다.
-- `libpil4dfs.so` 는 RPM 것이 아니라 같은 소스 태그(v2.8.0, sha256 고정)를 `il/pil4dfs/*.patch` 로 고쳐 다시 빌드한 것이다(`/usr/lib64` 것도 교체, 적용 목록은 `/opt/daos-il/PATCHES`). 내보내는 심볼이 RPM 것에 `0003` 이 더하는 `fchownat`·`linkat`·`mknodat` 를 합친 것과 다르면 빌드가 실패한다. 빌드 때 github.com 에서 소스를 받으므로 막힌 망에서는 `make client DAOS_SRC_URL=<같은 tarball 사본 URL>` 로 가리킨다(sha256 은 그대로 검사).
+- `libpil4dfs.so` 는 RPM 것이 아니라 같은 소스 태그(v2.8.0, sha256 고정)를 `il/pil4dfs/*.patch` 로 고쳐 다시 빌드한 것이다(`/usr/lib64` 것도 교체, 적용 목록은 `/opt/daos-il/PATCHES`). 내보내는 심볼이 RPM 것에 `0003`·`0005` 가 더하는 `fchownat`·`linkat`·`mknodat`·`syscall` 을 합친 것과 다르면 빌드가 실패한다. 빌드 때 github.com 에서 소스를 받으므로 막힌 망에서는 `make client DAOS_SRC_URL=<같은 tarball 사본 URL>` 로 가리킨다(sha256 은 그대로 검사).
   - `0001`: dash 리다이렉션 I/O error, 외부 명령 리다이렉션 멈춤(상류 daos-stack/daos#19582).
   - `0002`: fork 된 자식(subshell, 외부 명령, Python multiprocessing)이 만든 파일이 부모나 다른 자식의 파일과 같은 객체가 되던 것(아직 상류 미제출).
   - `0003`: pil4dfs 로 연 디렉터리 fd 를 쓰는 `fchownat`·`linkat`·`mknodat` 가 커널로 가서 EBADF 를 내던 것. 경로를 dfuse 마운트의 절대 경로로 바꿔 dfuse 로 넘긴다(GNU tar 풀기의 소유자 설정, exastor/daos #14 결함 B, 아직 상류 미제출).
   - `0004`: `fchmodat(..., AT_SYMLINK_NOFOLLOW)` 가 심볼릭 링크를 따라가 대상을 바꾸거나 대상이 없으면 ENOENT 를 내던 것. Linux 처럼 EOPNOTSUPP 를 낸다(compat 모드 tar 의 심볼릭 링크 오류, #14 결함 C, 아직 상류 미제출).
+  - `0005`: RHEL 9.8 GNU tar(CVE-2025-45582 수정판)가 `syscall(SYS_openat2)` 로 파일을 열어 기본 모드는 EBADF 로 아무것도 풀지 못하고, compat 모드는 상위 디렉터리 항목이 없는 아카이브에서 ENOENT 를 내던 것. DFS 대상의 openat2 는 ENOSYS 로 돌려 호출자가 `openat()` 으로 다시 풀게 한다(#14 결함 A·D, 아직 상류 미제출).
   - RPM 이 이 수정을 담으면 패치를 지우고 RPM 것을 쓴다.
 - 앱 컨테이너 환경: `LD_PRELOAD=/opt/daos-il/active/libioil.so`, `NA_PLUGIN_PATH=/opt/daos-il/lib/mercury`, `IBV_DRIVERS=/opt/daos-il/lib/libibverbs/libmlx5`(rdma-core 가 `-rdmav*.so` 를 붙인다).
 
