@@ -15,8 +15,10 @@ with ENOSYS, as on a kernel older than 5.6, so the caller resolves the
 path with openat()/readlinkat(), which pil4dfs handles. The target is an
 absolute path under a DFS mount (whatever dirfd is), or a relative path
 from a fake dirfd or from a real directory under a DFS mount. The path is
-read with process_vm_readv(), so a pointer the caller cannot read goes to
-the kernel and comes back as EFAULT instead of crashing the process.
+copied with process_vm_readv(), or through a pipe where a container's
+seccomp profile refuses that call without CAP_SYS_PTRACE, so a pointer the
+caller cannot read goes to the kernel and comes back as EFAULT instead of
+crashing the process.
 Everything else goes to libc unchanged. Applies on top of 0004. Not
 upstream yet.
 
@@ -43,44 +45,78 @@ upstream yet.
  static int (*next_linkat)(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
  			  int flags);
  static int (*next_mknodat)(int dirfd, const char *path, mode_t mode, dev_t dev);
-@@ -6032,6 +6039,102 @@ mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
+@@ -6032,6 +6039,136 @@ mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
  	return rc;
  }
  
-+/* Copy the caller's NUL-terminated path without trusting the pointer: process_vm_readv() on our
-+ * own process reports an unreadable address as EFAULT instead of faulting. Reads stop at page
-+ * boundaries so a string that ends just before an unmapped page is still copied. Returns the
-+ * length, or -1 when the path cannot be read or does not fit (the kernel then decides).
++/* Read the caller's memory without trusting the pointer: the kernel reports an unreadable address
++ * as EFAULT instead of the process faulting. process_vm_readv() on our own process is one call,
++ * but container seccomp profiles (Docker, Kubernetes RuntimeDefault) refuse it without
++ * CAP_SYS_PTRACE; then a pipe does the same: write() copies from our memory and fails with EFAULT.
++ * Both go through next_syscall() so pil4dfs does not intercept its own calls. Returns the bytes
++ * read (n) or -1.
++ */
++static int vm_readv_blocked;
++
++static ssize_t
++read_own_memory(const char *src, char *dst, size_t n, int pipefd[2])
++{
++	struct iovec local  = {.iov_base = dst, .iov_len = n};
++	struct iovec remote = {.iov_base = (void *)src, .iov_len = n};
++	ssize_t      rc;
++
++	if (!vm_readv_blocked) {
++		rc = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
++		if (rc >= 0 || (errno != EPERM && errno != ENOSYS))
++			return rc;
++		vm_readv_blocked = 1;
++	}
++	if (pipefd[0] < 0 && next_syscall(SYS_pipe2, pipefd, O_CLOEXEC | O_NONBLOCK) != 0)
++		return -1;
++	rc = next_syscall(SYS_write, pipefd[1], src, n);
++	if (rc <= 0)
++		return -1;
++	return next_syscall(SYS_read, pipefd[0], dst, rc);
++}
++
++/* Copy the caller's NUL-terminated path page by page, so a string that ends just before an
++ * unmapped page is still copied. Returns the length, or -1 when the path cannot be read or does
++ * not fit (the kernel then decides).
 + */
 +static ssize_t
 +copy_user_path(const char *src, char *dst, size_t size)
 +{
-+	size_t len = 0;
-+	long   page = sysconf(_SC_PAGESIZE);
++	size_t  len     = 0;
++	long    page    = sysconf(_SC_PAGESIZE);
++	int     pipefd[2] = {-1, -1};
++	ssize_t ret     = -1;
++	int     saved   = errno;
 +
 +	if (src == NULL || page <= 0)
 +		return -1;
 +	while (len < size) {
-+		size_t        chunk = page - ((uintptr_t)(src + len) % page);
-+		struct iovec  local, remote;
-+		ssize_t       n;
-+		char         *nul;
++		size_t  chunk = page - ((uintptr_t)(src + len) % page);
++		ssize_t n;
++		char   *nul;
 +
 +		if (chunk > size - len)
 +			chunk = size - len;
-+		local.iov_base  = dst + len;
-+		local.iov_len   = chunk;
-+		remote.iov_base = (void *)(src + len);
-+		remote.iov_len  = chunk;
-+		n = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
++		n = read_own_memory(src + len, dst + len, chunk, pipefd);
 +		if (n <= 0)
-+			return -1;
++			break;
 +		nul = memchr(dst + len, '\0', n);
-+		if (nul != NULL)
-+			return nul - dst;
++		if (nul != NULL) {
++			ret = nul - dst;
++			break;
++		}
 +		len += n;
 +	}
-+	return -1;
++	if (pipefd[0] >= 0) {
++		next_syscall(SYS_close, pipefd[0]);
++		next_syscall(SYS_close, pipefd[1]);
++	}
++	errno = saved;
++	return ret;
 +}
 +
 +/* openat2() has no pil4dfs implementation. gnulib, as used by GNU tar since the CVE-2025-45582
