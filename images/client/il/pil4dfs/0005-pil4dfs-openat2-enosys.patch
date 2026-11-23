@@ -45,7 +45,7 @@ upstream yet.
  static int (*next_linkat)(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
  			  int flags);
  static int (*next_mknodat)(int dirfd, const char *path, mode_t mode, dev_t dev);
-@@ -6032,6 +6039,136 @@ mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
+@@ -6032,6 +6039,137 @@ mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
  	return rc;
  }
  
@@ -56,7 +56,8 @@ upstream yet.
 + * Both go through next_syscall() so pil4dfs does not intercept its own calls. Returns the bytes
 + * read (n) or -1.
 + */
-+static int vm_readv_blocked;
++/* per thread: a seccomp filter can differ between threads, and a shared flag would be a data race */
++static __thread int vm_readv_blocked;
 +
 +static ssize_t
 +read_own_memory(const char *src, char *dst, size_t n, int pipefd[2])
