@@ -40,8 +40,8 @@ gcc -shared -o "$OUT" "$work"/int_dfs.o "$work"/dfs_dcache.o "$work"/aio.o "$wor
 	-lpthread -ldaos -ldfs -lduns -lgurt -ldl -lcapstone -ldaos_common
 
 # Same exported symbols as the RPM's library plus the calls the patches add
-# (0003): a source/RPM mismatch shows up here.
-ADDED_SYMBOLS="fchownat linkat mknodat"
+# (0003, 0005): a source/RPM mismatch shows up here.
+ADDED_SYMBOLS="fchownat linkat mknodat syscall"
 want=$({ nm -D --defined-only /usr/lib64/libpil4dfs.so | awk '{print $3}'; printf '%s\n' $ADDED_SYMBOLS; } | sort | sha256sum)
 got=$(nm -D --defined-only "$OUT" | awk '{print $3}' | sort | sha256sum)
 [ "$want" = "$got" ] || {

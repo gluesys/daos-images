@@ -1,0 +1,185 @@
+pil4dfs: make openat2() through syscall() fall back to openat()
+
+GNU tar 1.34 in RHEL 9.8 (CVE-2025-45582 fix) opens every member with
+gnulib's openat2(), which calls syscall(SYS_openat2, ...) with
+RESOLVE_BENEATH and only falls back to openat() on ENOSYS. pil4dfs does not
+intercept it: in the default mode the -C directory is a fake fd and every
+member fails with EBADF ("Cannot open: Bad file descriptor", nothing is
+extracted); in D_IL_COMPATIBLE mode the lookup goes to dfuse, which misses
+a parent directory pil4dfs just created through DFS because dfuse cached a
+negative entry for the first failed lookup (ENOENT for members whose
+parent directory is not in the archive).
+
+Intercept syscall(): SYS_openat2 whose target is on a DFS mount fails
+with ENOSYS, as on a kernel older than 5.6, so the caller resolves the
+path with openat()/readlinkat(), which pil4dfs handles. The target is an
+absolute path under a DFS mount (whatever dirfd is), or a relative path
+from a fake dirfd or from a real directory under a DFS mount. The path is
+copied with process_vm_readv(), or through a pipe where a container's
+seccomp profile refuses that call without CAP_SYS_PTRACE, so a pointer the
+caller cannot read goes to the kernel and comes back as EFAULT instead of
+crashing the process.
+Everything else goes to libc unchanged. Applies on top of 0004. Not
+upstream yet.
+
+--- a/src/client/dfuse/pil4dfs/int_dfs.c
++++ b/src/client/dfuse/pil4dfs/int_dfs.c
+@@ -30,6 +30,12 @@
+ #include <sys/ucontext.h>
+ #include <sys/user.h>
+ #include <linux/binfmts.h>
++#include <sys/syscall.h>
++#include <sys/uio.h>
++
++#ifndef SYS_openat2
++#define SYS_openat2 437
++#endif
+ 
+ #ifdef __aarch64__
+ #ifndef PAGE_SIZE
+@@ -481,6 +487,7 @@ static pid_t (*next_fork)(void);
+ 
+ static int (*next_fchown)(int fd, uid_t uid, gid_t gid);
+ static int (*next_fchownat)(int dirfd, const char *path, uid_t uid, gid_t gid, int flag);
++static long (*next_syscall)(long number, ...);
+ static int (*next_linkat)(int olddirfd, const char *oldpath, int newdirfd, const char *newpath,
+ 			  int flags);
+ static int (*next_mknodat)(int dirfd, const char *path, mode_t mode, dev_t dev);
+@@ -6032,6 +6039,137 @@ mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
+ 	return rc;
+ }
+ 
++/* Read the caller's memory without trusting the pointer: the kernel reports an unreadable address
++ * as EFAULT instead of the process faulting. process_vm_readv() on our own process is one call,
++ * but container seccomp profiles (Docker, Kubernetes RuntimeDefault) refuse it without
++ * CAP_SYS_PTRACE; then a pipe does the same: write() copies from our memory and fails with EFAULT.
++ * Both go through next_syscall() so pil4dfs does not intercept its own calls. Returns the bytes
++ * read (n) or -1.
++ */
++/* per thread: a seccomp filter can differ between threads, and a shared flag would be a data race */
++static __thread int vm_readv_blocked;
++
++static ssize_t
++read_own_memory(const char *src, char *dst, size_t n, int pipefd[2])
++{
++	struct iovec local  = {.iov_base = dst, .iov_len = n};
++	struct iovec remote = {.iov_base = (void *)src, .iov_len = n};
++	ssize_t      rc;
++
++	if (!vm_readv_blocked) {
++		rc = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
++		if (rc >= 0 || (errno != EPERM && errno != ENOSYS))
++			return rc;
++		vm_readv_blocked = 1;
++	}
++	if (pipefd[0] < 0 && next_syscall(SYS_pipe2, pipefd, O_CLOEXEC | O_NONBLOCK) != 0)
++		return -1;
++	rc = next_syscall(SYS_write, pipefd[1], src, n);
++	if (rc <= 0)
++		return -1;
++	return next_syscall(SYS_read, pipefd[0], dst, rc);
++}
++
++/* Copy the caller's NUL-terminated path page by page, so a string that ends just before an
++ * unmapped page is still copied. Returns the length, or -1 when the path cannot be read or does
++ * not fit (the kernel then decides).
++ */
++static ssize_t
++copy_user_path(const char *src, char *dst, size_t size)
++{
++	size_t  len     = 0;
++	long    page    = sysconf(_SC_PAGESIZE);
++	int     pipefd[2] = {-1, -1};
++	ssize_t ret     = -1;
++	int     saved   = errno;
++
++	if (src == NULL || page <= 0)
++		return -1;
++	while (len < size) {
++		size_t  chunk = page - ((uintptr_t)(src + len) % page);
++		ssize_t n;
++		char   *nul;
++
++		if (chunk > size - len)
++			chunk = size - len;
++		n = read_own_memory(src + len, dst + len, chunk, pipefd);
++		if (n <= 0)
++			break;
++		nul = memchr(dst + len, '\0', n);
++		if (nul != NULL) {
++			ret = nul - dst;
++			break;
++		}
++		len += n;
++	}
++	if (pipefd[0] >= 0) {
++		next_syscall(SYS_close, pipefd[0]);
++		next_syscall(SYS_close, pipefd[1]);
++	}
++	errno = saved;
++	return ret;
++}
++
++/* openat2() has no pil4dfs implementation. gnulib, as used by GNU tar since the CVE-2025-45582
++ * fix (RHEL 9.8 tar 1.34), calls it through syscall(SYS_openat2, ...) with RESOLVE_BENEATH. With
++ * a fake dirfd the kernel fails it with EBADF; with a dfuse dirfd the lookup bypasses pil4dfs and
++ * misses entries just created through DFS, which a negative dentry dfuse cached for the earlier
++ * failed lookup still hides (ENOENT). When the call targets a DFS mount, fail it with ENOSYS as a
++ * kernel older than 5.6 does: callers then resolve the path with openat() and readlinkat(),
++ * which pil4dfs intercepts. Every other system call goes to libc unchanged.
++ */
++static bool
++openat2_targets_dfs(int dirfd, const char *path)
++{
++	char    buf[PATH_MAX];
++	char   *full_path = NULL;
++	ssize_t len;
++	int     idx, error;
++	bool    fake_dirfd = d_get_fd_redirected(dirfd) >= FD_FILE_BASE;
++
++	len = copy_user_path(path, buf, sizeof(buf));
++	if (len < 0)
++		return false; /* unreadable or too long: the kernel reports it */
++	if (len == 0)
++		return fake_dirfd;
++	/* a relative path from a fake dirfd is on DFS; an absolute one is classified by itself
++	 * (check_path_with_dirfd() ignores dirfd for it, as the kernel does) */
++	if (buf[0] != '/' && fake_dirfd)
++		return true;
++	idx = check_path_with_dirfd(dirfd, &full_path, buf, &error);
++	free(full_path);
++	return idx >= 0;
++}
++
++long
++syscall(long number, ...)
++{
++	va_list ap;
++	long    a1, a2, a3, a4, a5, a6;
++
++	if (next_syscall == NULL) {
++		next_syscall = dlsym(RTLD_NEXT, "syscall");
++		D_ASSERT(next_syscall != NULL);
++	}
++
++	/* like glibc's syscall(), always pass on six arguments */
++	va_start(ap, number);
++	a1 = va_arg(ap, long);
++	a2 = va_arg(ap, long);
++	a3 = va_arg(ap, long);
++	a4 = va_arg(ap, long);
++	a5 = va_arg(ap, long);
++	a6 = va_arg(ap, long);
++	va_end(ap);
++
++	if (number == SYS_openat2 && d_hook_enabled &&
++	    openat2_targets_dfs((int)a1, (const char *)a2)) {
++		errno = ENOSYS;
++		return -1;
++	}
++	return next_syscall(number, a1, a2, a3, a4, a5, a6);
++}
++
+ ssize_t
+ fgetxattr(int fd, char *name, void *value, size_t size)
+ {
