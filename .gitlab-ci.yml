@@ -66,6 +66,8 @@ images:
     - make all DOCKER=podman IMAGE_NSP="$IMG_NSP" IMAGE_TAG="$TAG"
     # SPDK setup.sh needs lsmod/modprobe to bind NVMe (daos-images !1, 2026-10-02)
     - podman run --rm --entrypoint sh "$IMG_NSP/daos-server:$TAG" -c 'command -v modprobe && command -v lsmod'
+    # the agent asks the host's sssd for account names when its pipes are mounted (NSS module only)
+    - podman run --rm --entrypoint sh "$IMG_NSP/daos-agent:$TAG" -c 'test -e /usr/lib64/libnss_sss.so.2 && grep -qx "passwd:     files sss" /etc/nsswitch.conf && getent passwd root && ! getent passwd 20999'
     - echo "DAOS_IMAGE_TAG=$TAG" > build.env
     - |
       if [ "$CI_COMMIT_BRANCH" = main ]; then
