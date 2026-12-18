@@ -105,6 +105,11 @@ make push IMAGE_TAG=2.8.0-20260914 DOCKER="sudo docker"
 `DAOS_PROVIDER`, `DAOS_TARGETS`, `DAOS_SCM_SIZE_GB`, `DAOS_NR_HUGEPAGES`, `DAOS_ALLOW_INSECURE`.
 Week-3 수동 기동 절차는 `compose/` 를 본다.
 
+agent 는 클라이언트 UID 와 그룹의 이름을 libc NSS 로 찾아 인증 정보를 만든다. 이미지에는 `sssd-client`
+(NSS 모듈만, 데몬 없음)가 들어 있고 `passwd`·`group` 은 `files sss` 순서다. 호스트의
+`/var/lib/sss/pipes` 를 읽기 전용으로 마운트하면 호스트 sssd 가 아는 계정(LDAP·AD)을 agent 도 안다.
+마운트하지 않거나 소켓이 없으면 조회는 곧바로 로컬 파일만으로 끝난다(전과 같은 동작).
+
 ## SBOM
 `make sbom` 이 syft 로 이미지별 SPDX JSON 을 `sbom/` 에 만든다(git 에는 넣지 않음). 산출물은 GitLab
 Generic Package `daos-images-sbom/<tag>/` 에 올린다(첫 업로드 2026-09-14, 태그 2.8.0-20260914, 5개).
