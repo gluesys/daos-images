@@ -4,6 +4,10 @@
 # check: what runs without a DAOS cluster or a Kubernetes cluster.
 # build: base + server/agent/client/admin with podman on the exa-build runner (tag daos-build),
 #        one tag 2.8.0-<YYYYMMDD>-g<sha> for every role; pushed to the project registry on main only.
+#        images: upstream DAOS RPMs (packages.daos.io), the images published outside.
+#        images-exastor: the exastor/daos fork's el9 stable RPMs (ADR-005 revision 2), tag
+#        <fork version>-exastor-<YYYYMMDD>-g<sha>, project registry only. The repository URL is
+#        the project CI variable EXASTOR_DAOS_REPO_URL.
 # scan:  SBOM (syft) and vulnerability report (trivy); report only.
 # Do not add a job that silently skips when its prerequisites are missing.
 stages: [check, build, scan]
@@ -42,7 +46,7 @@ license-headers:
     - if: $CI_COMMIT_BRANCH == "main"
 
 # Tier 0 (daos-operator doc/ci-design-2026-10-02.md). MR: build only. main: build + push.
-images:
+.images:
   stage: build
   tags: [daos-build]
   before_script:
@@ -54,7 +58,15 @@ images:
     - export REG="${CI_REGISTRY%%:*}"
     - export IMG_NSP="$REG/$CI_PROJECT_PATH"
     - . ./VERSION
-    - export TAG="${DAOS_VERSION}-$(date +%Y%m%d)-g${CI_COMMIT_SHORT_SHA}"
+    - |
+      if [ "${DAOS_FLAVOR:-upstream}" = exastor ]; then
+        : "${EXASTOR_DAOS_REPO_URL:?project CI variable EXASTOR_DAOS_REPO_URL (base URL of the exastor/daos el9 stable RPMs) is not set}"
+        DAOS_REPO_URL="$EXASTOR_DAOS_REPO_URL"; DAOS_VERSION="$EXASTOR_DAOS_VERSION"
+        export TAG="${DAOS_VERSION}-exastor-$(date +%Y%m%d)-g${CI_COMMIT_SHORT_SHA}"
+      else
+        export TAG="${DAOS_VERSION}-$(date +%Y%m%d)-g${CI_COMMIT_SHORT_SHA}"
+      fi
+      export DAOS_REPO_URL DAOS_VERSION
     - echo "$CI_REGISTRY_PASSWORD" | podman login --username "$CI_REGISTRY_USER" --password-stdin "$REG"
     - |
       push() { for i in 1 2 3; do
@@ -63,13 +75,14 @@ images:
   after_script:
     - rm -f "/tmp/registry-auth-$CI_JOB_ID.json"
   script:
-    - make all DOCKER=podman IMAGE_NSP="$IMG_NSP" IMAGE_TAG="$TAG"
+    - make all DOCKER=podman IMAGE_NSP="$IMG_NSP" IMAGE_TAG="$TAG" DAOS_VERSION="$DAOS_VERSION" DAOS_REPO_URL="$DAOS_REPO_URL"
+    - podman run --rm --entrypoint rpm "$IMG_NSP/daos-client:$TAG" -q daos-client libfabric mercury
     # SPDK setup.sh needs lsmod/modprobe to bind NVMe (daos-images !1, 2026-10-02)
     - podman run --rm --entrypoint sh "$IMG_NSP/daos-server:$TAG" -c 'command -v modprobe && command -v lsmod'
     # the agent asks the host's sssd for account names when its pipes are mounted (NSS module only)
     - |
       podman run --rm --entrypoint sh "$IMG_NSP/daos-agent:$TAG" -c 'test -e /usr/lib64/libnss_sss.so.2 && grep -qx "passwd:     files sss" /etc/nsswitch.conf && getent passwd root && ! getent passwd 20999'
-    - echo "DAOS_IMAGE_TAG=$TAG" > build.env
+    - echo "${TAG_ENV:-DAOS_IMAGE_TAG}=$TAG" > build.env
     - |
       if [ "$CI_COMMIT_BRANCH" = main ]; then
         for r in base server agent client admin; do push "$IMG_NSP/daos-$r:$TAG"; done
@@ -84,6 +97,16 @@ images:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes: [images/**/*, Makefile, VERSION, .gitlab-ci.yml]
     - if: $CI_COMMIT_BRANCH == "main"
+
+images:
+  extends: .images
+
+images-exastor:
+  extends: .images
+  variables:
+    DAOS_FLAVOR: exastor
+    EXASTOR_DAOS_VERSION: "2.8.1"
+    TAG_ENV: DAOS_EXASTOR_IMAGE_TAG
 
 sbom-scan:
   stage: scan

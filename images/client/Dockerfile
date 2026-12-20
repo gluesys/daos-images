@@ -17,6 +17,8 @@ RUN dnf -y --allowerasing install daos-client-${DAOS_VERSION}* daos-devel-${DAOS
 # libpil4dfs.so is rebuilt from the RPM's source tag with il/pil4dfs/*.patch (shell
 # redirections, daos-stack/daos#19582; files created by forked children sharing one
 # object) and replaces the RPM's copy, so the bundle and this image load the same library.
+# Client RPMs from the exastor/daos fork already carry the patches: their library is kept
+# (build-pil4dfs.sh checks it).
 # Build tools stay in this layer's dnf transaction and are removed with it.
 # DAOS_SRC_URL: a copy of the source tarball where github.com is not reachable.
 ARG DAOS_SRC_URL=
