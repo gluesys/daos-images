@@ -8,7 +8,11 @@ ARG IMAGE_NSP=daos
 ARG IMAGE_TAG=dev
 FROM ${IMAGE_NSP}/daos-base:${IMAGE_TAG}
 ARG DAOS_VERSION=2.8.0
-RUN dnf -y --allowerasing install daos-client-${DAOS_VERSION}* daos-devel-${DAOS_VERSION}* mercury-libfabric fuse3 python3 libuuid-devel \
+# DAOS_REPO_STAMP: identifies the repository snapshot (the fork lane's SOURCE_SHA), so a new
+# snapshot behind the same URL and version is installed instead of a cached layer.
+ARG DAOS_REPO_STAMP=
+RUN echo "DAOS repository snapshot: ${DAOS_REPO_STAMP:-unspecified}" \
+ && dnf -y --allowerasing install daos-client-${DAOS_VERSION}* daos-devel-${DAOS_VERSION}* mercury-libfabric fuse3 python3 libuuid-devel \
  && rpm -q --qf '%{VERSION}\n' libfabric | grep -qx '1\.22\.0' \
  && dnf clean all && mkdir -p /var/run/daos_agent
 # Interception bundle (/opt/daos-il): libioil/libpil4dfs and everything they load, with
