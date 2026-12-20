@@ -3,12 +3,18 @@
 #
 # daos-base: Rocky 9 + DAOS 2.8 package repository. Nothing DAOS-specific is
 # installed here; the four role images layer on top of it.
+# DAOS_REPO_URL is either a .repo file (the upstream packages.daos.io default) or the base URL
+# of an unsigned RPM repository (a DAOS build of one's own, e.g. a fork's RPM lane).
 ARG BASE_IMAGE=quay.io/rockylinux/rockylinux:9
 FROM ${BASE_IMAGE}
 ARG DAOS_REPO_URL=https://packages.daos.io/v2.8.0/EL9/packages/x86_64/daos_packages.repo
 RUN dnf -y install epel-release && dnf -y install curl-minimal ca-certificates \
- && curl -fsSL -o /etc/yum.repos.d/daos.repo "${DAOS_REPO_URL}" \
- && rpm --import https://packages.daos.io/RPM-GPG-KEY-2023 || true
+ && case "${DAOS_REPO_URL}" in \
+      *.repo) curl -fsSL -o /etc/yum.repos.d/daos.repo "${DAOS_REPO_URL}" \
+              && { rpm --import https://packages.daos.io/RPM-GPG-KEY-2023 || true; } ;; \
+      *) printf '[daos]\nname=DAOS\nbaseurl=%s\nenabled=1\ngpgcheck=0\n' "${DAOS_REPO_URL}" \
+              > /etc/yum.repos.d/daos.repo ;; \
+    esac
 # libfabric must come from the DAOS repository (1.22.0, what DAOS 2.8 is built and tested
 # against). Rocky AppStream carries 2.3.1, which dnf preferred as the newer version: since 2.2.0
 # its verbs EQ reads the async events of every device context without the domain lock

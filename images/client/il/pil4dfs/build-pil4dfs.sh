@@ -11,9 +11,32 @@
 # The source tarball is the upstream release tag the RPM was built from
 # (daos-client 2.8.0-6 = v2.8.0 = v2.8.0-rc5, commit 5a25364936), pinned by
 # sha256. DAOS_SRC_URL may point at a mirror of the same file.
+#
+# Client RPMs from the exastor/daos fork (release ".exastor.") already carry these changes in
+# their own libpil4dfs.so: that library is used as it is, nothing is rebuilt, and the build
+# fails if it lacks the calls the patches add (an older fork build).
 set -euo pipefail
 OUT=${1:?usage: build-pil4dfs.sh <out.so>}
 HERE=$(cd "$(dirname "$0")" && pwd)
+# the calls the patches add to the RPM's exported symbols (0003, 0005)
+ADDED_SYMBOLS="fchownat linkat mknodat syscall"
+
+release=$(rpm -q --qf '%{RELEASE}\n' daos-client)
+case "$release" in
+*.exastor.*)
+	exported=$(nm -D --defined-only /usr/lib64/libpil4dfs.so | awk '{print $3}')
+	for s in $ADDED_SYMBOLS; do
+		grep -qx "$s" <<<"$exported" || {
+			echo "build-pil4dfs: daos-client-$release libpil4dfs.so does not export $s" >&2
+			exit 1
+		}
+	done
+	echo "build-pil4dfs: daos-client-$release carries the patches, using its libpil4dfs.so"
+	cp /usr/lib64/libpil4dfs.so "$OUT"
+	ls -l "$OUT"
+	exit 0
+	;;
+esac
 DAOS_SRC_TAG=${DAOS_SRC_TAG:-v2.8.0}
 DAOS_SRC_URL=${DAOS_SRC_URL:-https://github.com/daos-stack/daos/archive/refs/tags/$DAOS_SRC_TAG.tar.gz}
 DAOS_SRC_SHA256=${DAOS_SRC_SHA256:-92c4faf4d07bd450ac77bcc4aa26908223a3c7f1ebb65f1ccabbb1e172b928ca}
@@ -41,7 +64,6 @@ gcc -shared -o "$OUT" "$work"/int_dfs.o "$work"/dfs_dcache.o "$work"/aio.o "$wor
 
 # Same exported symbols as the RPM's library plus the calls the patches add
 # (0003, 0005): a source/RPM mismatch shows up here.
-ADDED_SYMBOLS="fchownat linkat mknodat syscall"
 want=$({ nm -D --defined-only /usr/lib64/libpil4dfs.so | awk '{print $3}'; printf '%s\n' $ADDED_SYMBOLS; } | sort | sha256sum)
 got=$(nm -D --defined-only "$OUT" | awk '{print $3}' | sort | sha256sum)
 [ "$want" = "$got" ] || {

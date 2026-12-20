@@ -8,7 +8,11 @@ ARG IMAGE_NSP=daos
 ARG IMAGE_TAG=dev
 FROM ${IMAGE_NSP}/daos-base:${IMAGE_TAG}
 ARG DAOS_VERSION=2.8.0
-RUN dnf -y --allowerasing install daos-client-${DAOS_VERSION}* daos-devel-${DAOS_VERSION}* mercury-libfabric fuse3 python3 libuuid-devel \
+# DAOS_REPO_STAMP: identifies the repository snapshot (the fork lane's SOURCE_SHA), so a new
+# snapshot behind the same URL and version is installed instead of a cached layer.
+ARG DAOS_REPO_STAMP=
+RUN echo "DAOS repository snapshot: ${DAOS_REPO_STAMP:-unspecified}" \
+ && dnf -y --allowerasing install daos-client-${DAOS_VERSION}* daos-devel-${DAOS_VERSION}* mercury-libfabric fuse3 python3 libuuid-devel \
  && rpm -q --qf '%{VERSION}\n' libfabric | grep -qx '1\.22\.0' \
  && dnf clean all && mkdir -p /var/run/daos_agent
 # Interception bundle (/opt/daos-il): libioil/libpil4dfs and everything they load, with
@@ -17,6 +21,8 @@ RUN dnf -y --allowerasing install daos-client-${DAOS_VERSION}* daos-devel-${DAOS
 # libpil4dfs.so is rebuilt from the RPM's source tag with il/pil4dfs/*.patch (shell
 # redirections, daos-stack/daos#19582; files created by forked children sharing one
 # object) and replaces the RPM's copy, so the bundle and this image load the same library.
+# Client RPMs from the exastor/daos fork already carry the patches: their library is kept
+# (build-pil4dfs.sh checks it).
 # Build tools stay in this layer's dnf transaction and are removed with it.
 # DAOS_SRC_URL: a copy of the source tarball where github.com is not reachable.
 ARG DAOS_SRC_URL=

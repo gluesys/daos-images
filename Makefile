@@ -14,6 +14,9 @@ GITLAB_USER ?= $(USER)
 # &, ; or spaces reaches the build as one argument.
 DAOS_SRC_URL ?=
 export DAOS_SRC_URL
+# Changes the role images' package layer when the repository behind DAOS_REPO_URL changes
+# without a new URL or version (CI passes the fork lane's SOURCE_SHA); empty = layer cache as is.
+DAOS_REPO_STAMP ?=
 ROLES      = server agent client admin
 # versitygw is built from a second repository (exastor/versitygw), so it is not
 # part of ROLES: `make versitygw` fetches that source first.
@@ -27,7 +30,8 @@ base:
 	  --build-arg DAOS_REPO_URL=$(DAOS_REPO_URL) -t $(IMAGE_NSP)/daos-base:$(IMAGE_TAG) images
 $(ROLES): base
 	$(DOCKER) build -f images/$@/Dockerfile --build-arg IMAGE_NSP=$(IMAGE_NSP) --build-arg IMAGE_TAG=$(IMAGE_TAG) \
-	  --build-arg DAOS_VERSION=$(DAOS_VERSION) $(if $(filter client,$@),--build-arg DAOS_SRC_URL) \
+	  --build-arg DAOS_VERSION=$(DAOS_VERSION) --build-arg DAOS_REPO_STAMP=$(DAOS_REPO_STAMP) \
+	  $(if $(filter client,$@),--build-arg DAOS_SRC_URL) \
 	  -t $(IMAGE_NSP)/daos-$@:$(IMAGE_TAG) images/$@
 ## versitygw-daos: S3 gateway with the native DAOS backend (daos-operator S3Service).
 ## Source comes from exastor/versitygw; VGW_SRC=<path> builds a local checkout instead.
