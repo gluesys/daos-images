@@ -64,7 +64,12 @@ license-headers:
         DAOS_REPO_URL="$EXASTOR_DAOS_REPO_URL"; DAOS_VERSION="$EXASTOR_DAOS_VERSION"
         # the stable URL stays the same for every snapshot: its source commit keys the package layer
         DAOS_REPO_STAMP=$(curl -fsS "$DAOS_REPO_URL/SOURCE_SHA")
-        [ -n "$DAOS_REPO_STAMP" ] || { echo "no SOURCE_SHA under EXASTOR_DAOS_REPO_URL"; exit 1; }
+        # a full commit ID and nothing else: the value goes on to make and podman command lines
+        case "$DAOS_REPO_STAMP" in
+        *[!0-9a-f]*) DAOS_REPO_STAMP= ;;
+        esac
+        [ "${#DAOS_REPO_STAMP}" -eq 40 ] \
+          || { echo "SOURCE_SHA under EXASTOR_DAOS_REPO_URL is not a commit ID"; exit 1; }
         echo "exastor/daos snapshot $DAOS_REPO_STAMP"
         export TAG="${DAOS_VERSION}-exastor-$(date +%Y%m%d)-g${CI_COMMIT_SHORT_SHA}"
       else
