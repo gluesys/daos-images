@@ -27,10 +27,10 @@ RUN echo "DAOS repository snapshot: ${DAOS_REPO_STAMP:-unspecified}" \
 # DAOS_SRC_URL: a copy of the source tarball where github.com is not reachable.
 ARG DAOS_SRC_URL=
 COPY il/ /tmp/il/
-# glibc-static at the installed glibc's version: CRB can carry a newer one whose glibc-devel needs a
-# glibc that BaseOS on the mirror has not got yet (2026-12-22: 2.34-290.el9_9.3, the build failed)
-RUN dnf -y --enablerepo=crb install gcc "glibc-static-$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' glibc | head -1)" \
-      patchelf patch binutils boost-devel capstone-devel libaio-devel \
+# --nobest: CRB can carry a glibc-static whose glibc-devel needs a glibc that BaseOS on the mirror
+# has not got yet (2026-12-22: 2.34-290.el9_9.3). dnf then picks the newest glibc, glibc-devel and
+# glibc-static that go together, upgrading glibc in the same transaction if it must.
+RUN dnf -y --enablerepo=crb --nobest install gcc glibc-static patchelf patch binutils boost-devel capstone-devel libaio-devel \
  && DAOS_SRC_URL="$DAOS_SRC_URL" /tmp/il/pil4dfs/build-pil4dfs.sh /tmp/il/libpil4dfs.so \
  && install -m 0755 /tmp/il/libpil4dfs.so /usr/lib64/libpil4dfs.so \
  && mkdir -p /opt/daos-il/bin \
