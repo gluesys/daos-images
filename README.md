@@ -97,6 +97,10 @@ GPU-direct 초안(`theodore/b_cufile`)은 이미지에 넣지 않는다.
 CI 는 main 에서 두 벌을 올린다: `images` 는 상류 RPM(packages.daos.io, 태그 `2.8.0-<날짜>-g<sha>`, 외부 공개용),
 `images-exastor` 는 exastor/daos 포크의 el9 stable RPM(ADR-005 개정 2, 태그 `<포크 버전>-exastor-<날짜>-g<sha>`, 사내 전용).
 포크 저장소 URL 은 프로젝트 CI 변수 `EXASTOR_DAOS_REPO_URL` 이다(없으면 잡이 실패한다).
+`images-exastor` 는 같은 잡에서 그 client 위에 `versitygw-daos` 도 만든다. 소스는 `.gitlab-ci.yml` 의 `VGW_REF`
+(exastor/versitygw 커밋이나 태그)이고, 태그는 `<포크 태그>-vgw<커밋 앞 8자>` 다. FlexA 의 versitygw RPM 과 같은 소스를
+쓰기 위한 것이다(ADR-005 개정 2 의 5단계). 잡 토큰으로 소스를 받으므로 exastor/versitygw 의 잡 토큰 허용 목록에
+이 프로젝트가 있어야 한다.
 첫 push 2026-09-14, 태그 `2.8.0-20260914`. GitLab API 가 알려주는 prefix 에는 `:80` 이 붙어 있지만
 실제 레지스트리는 443 TLS 로 동작하므로 호스트명만 쓴다.
 ```bash
