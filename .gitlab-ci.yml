@@ -163,6 +163,9 @@ images:
 
 images-exastor:
   extends: .images
+  # the vLLM image takes half an hour to build and, on main, longer than twenty minutes to
+  # push (its layers are several GB): the default hour ended the first main build in the push
+  timeout: 2h
   variables:
     DAOS_FLAVOR: exastor
     EXASTOR_DAOS_VERSION: "2.8.2"
