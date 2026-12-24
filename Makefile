@@ -45,12 +45,13 @@ versitygw:
 	  -t $(IMAGE_NSP)/versitygw-daos:$(IMAGE_TAG) images/versitygw
 ## vllm-lmcache-daos: vLLM + LMCache + lmcache-daos connector on the daos-client base
 ## (daos-operator #25 reference deployment). Source via scripts/fetch-lmcache-daos.sh.
-VLLM_VERSION    ?= 0.30.0
-LMCACHE_VERSION ?= 0.5.5
+VLLM_VERSION    ?= 0.32.0
+LMCACHE_VERSION ?= 0.5.6
 vllm-lmcache:
 	scripts/fetch-lmcache-daos.sh $(LMD_REF)
 	$(DOCKER) build -f images/vllm-lmcache-daos/Dockerfile --build-arg IMAGE_NSP=$(IMAGE_NSP) --build-arg IMAGE_TAG=$(IMAGE_TAG) \
 	  --build-arg VLLM_VERSION=$(VLLM_VERSION) --build-arg LMCACHE_VERSION=$(LMCACHE_VERSION) \
+	  --build-arg LMCACHE_DAOS_REF=$$(cat images/vllm-lmcache-daos/src.commit) \
 	  -t $(IMAGE_NSP)/vllm-lmcache-daos:$(IMAGE_TAG) images/vllm-lmcache-daos
 push-vllm-lmcache:
 	$(DOCKER) tag $(IMAGE_NSP)/vllm-lmcache-daos:$(IMAGE_TAG) $(REGISTRY)/vllm-lmcache-daos:$(IMAGE_TAG)

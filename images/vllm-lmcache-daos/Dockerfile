@@ -15,8 +15,8 @@
 ARG IMAGE_NSP=daos
 ARG IMAGE_TAG=dev
 FROM ${IMAGE_NSP}/daos-client:${IMAGE_TAG}
-ARG VLLM_VERSION=0.30.0
-ARG LMCACHE_VERSION=0.5.5
+ARG VLLM_VERSION=0.32.0
+ARG LMCACHE_VERSION=0.5.6
 ARG LMCACHE_DAOS_REF=unknown
 # python3.12: vLLM wheels are cp38-abi3 but LMCache's are cp312
 RUN dnf -y install python3.12 python3.12-pip python3.12-devel gcc-c++ git && dnf clean all \
@@ -27,7 +27,8 @@ RUN python3.12 -m pip install --no-cache-dir "vllm==${VLLM_VERSION}" "lmcache==$
 # FileNotFoundError 로 엔진 기동이 통째로 실패한다(cxl2 실측).
 RUN dnf -y install which && dnf clean all
 # LMCache 수정 패치(patches/lmcache-<버전>-*.patch). 0.5.5 는 vLLM 0.30 의 fused K/V
-# 배치에서 청크 토큰 절반만 저장·복원해 hit 응답이 틀린다(fused-kv.patch).
+# 배치에서 청크 토큰 절반만 저장·복원해 hit 응답이 틀린다(fused-kv.patch). 0.5.6 도
+# 같다(vLLM 0.32, 같은 패치).
 # 다른 LMCACHE_VERSION 은 해당 버전 패치가 없으면 그대로 둔다.
 COPY patches /opt/lmcache-patches
 RUN dnf -y install patch && dnf clean all \

@@ -56,7 +56,7 @@ daos-operator #25 참조 배포용 서빙 이미지. `daos-client` 위에 python
 dfuse·PV·GDS 는 필요 없다. Ubuntu 기반 `lmcache/vllm-openai` 대신 EL9 를 쓰는 이유는 DAOS 클라이언트를
 다른 이미지와 같은 RPM 에서 가져오기 위해서다(wheel 은 배포판을 가리지 않는다).
 ```bash
-make vllm-lmcache IMAGE_NSP=$REGISTRY IMAGE_TAG=2.8.0-20261006-g41c3647d VLLM_VERSION=0.30.0 LMCACHE_VERSION=0.5.5
+make vllm-lmcache IMAGE_NSP=$REGISTRY IMAGE_TAG=2.8.0-20261006-g41c3647d VLLM_VERSION=0.30.0 LMCACHE_VERSION=0.5.5 LMD_REF=v0.3.0
 make vllm-lmcache IMAGE_NSP=$REGISTRY IMAGE_TAG=2.8.0-20261006-g41c3647d \
   LMD_SRC=~/src/Flexa/lmcache-daos LMD_SRC_REF=origin/main      # 로컬 체크아웃의 특정 ref 로
 docker tag $REGISTRY/vllm-lmcache-daos:2.8.0-20261006-g41c3647d $REGISTRY/vllm-lmcache-daos:0.30.0-0.5.5-$(date +%Y%m%d)
@@ -67,6 +67,13 @@ make push-vllm-lmcache IMAGE_NSP=$REGISTRY IMAGE_TAG=0.30.0-0.5.5-$(date +%Y%m%d
 client(41c3647 이후, `2.8.0-20261006-g41c3647d`)를 쓴다.** 그 전 베이스(`2.8.0-20260914`)는 Rocky AppStream
 의 libfabric 2.3.1 이 들어 있어, 다른 스레드가 I/O 중일 때 이벤트 큐를 만들면 verbs 공급자에서 segfault 가
 난다(lmcache-daos rank 가드·nixl-daos 처럼 이벤트 큐를 여럿 쓰는 경로가 해당).
+
+**CI 빌드(포크 이미지 세트).** `images-exastor` 잡이 같은 잡에서 만든 포크 `daos-client` 위에 이 이미지도
+만든다. 핀은 `.gitlab-ci.yml` 의 `LMD_REF`(lmcache-daos 커밋)·`VLLM_VERSION`·`LMCACHE_VERSION` 이고, 태그는
+`<포크 태그>-vllm<vLLM>-lmc<LMCache>-lmd<커밋 8자>`(예: `2.8.2-exastor-YYYYMMDD-g<sha>-vllm0.32.0-lmc0.5.6-lmd12ab9933`)
+이며 main 에서만 프로젝트 레지스트리에 올린다. 러너에 GPU 가 없어 잡은 판 고정·LMCache 패치 적용·libdaos/libdfs
+로드까지만 확인한다. needle·비정렬 길이 같은 서빙 회귀는 GPU 노드에서 따로 돌린다. `LMD_REF` 에는 브랜치·태그·
+커밋 ID 를 모두 쓸 수 있다(`scripts/fetch-lmcache-daos.sh`). 아래 표는 손으로 붙인 옛 태그다.
 
 `PYTHONHASHSEED=0`(lmcache-daos 요구)과 `DAOS_AGENT_DRPC_DIR` 이 기본 env 다.
 
@@ -87,7 +94,8 @@ client(41c3647 이후, `2.8.0-20261006-g41c3647d`)를 쓴다.** 그 전 베이�
 멈춘다. 그래서 256 토큰 청크마다 앞 128 토큰만 저장·복원되고, 나머지 토큰에는 GPU 블록에 남아 있던 다른
 요청의 KV 가 쓰인다. 패치는 fused 배치일 때 커널에 넘기는 객체를 `[1, 레이어, 토큰, 2×head×head_dim]` 로 본다.
 레인 A needle 시험(문서 40개, 같은 질문 두 번)에서 cache hit 정답률이 55 % → 97.5 %(LMCache 없음과 같음)가
-되고, hit TTFT 는 그대로다. Dockerfile 은 `patches/lmcache-<LMCACHE_VERSION>-*.patch` 만 적용한다.
+되고, hit TTFT 는 그대로다. LMCache 0.5.6(vLLM 0.32)도 같은 결함이 있어 같은 패치를
+`patches/lmcache-0.5.6-fused-kv.patch` 로 둔다. Dockerfile 은 `patches/lmcache-<LMCACHE_VERSION>-*.patch` 만 적용한다.
 공식 배포는 RPM 만 존재하므로(packages.daos.io) 이미지는 v2.8 EL9 RPM 을 설치해 만든다.
 GPU-direct 초안(`theodore/b_cufile`)은 이미지에 넣지 않는다.
 

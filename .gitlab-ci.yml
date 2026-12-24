@@ -10,6 +10,10 @@
 #        the project CI variable EXASTOR_DAOS_REPO_URL. It also builds versitygw-daos on its client
 #        image from the exastor/versitygw commit or tag VGW_REF, tag <that tag>-vgw<commit>
 #        (ADR-005 revision 2 step 5: FlexA's versitygw RPM and this image from one source).
+#        With LMD_REF set it builds vllm-lmcache-daos on the same client image as well: vLLM
+#        VLLM_VERSION + LMCache LMCACHE_VERSION (+ its patches/) + gluesys/lmcache-daos at LMD_REF,
+#        tag <that tag>-vllm<vLLM>-lmc<LMCache>-lmd<commit>. The runner has no GPU: the job checks
+#        imports, the patch and libdfs loading; serving regressions run on GPU nodes.
 # scan:  SBOM (syft) and vulnerability report (trivy); report only.
 # Do not add a job that silently skips when its prerequisites are missing.
 stages: [check, build, scan]
@@ -85,6 +89,9 @@ license-headers:
         echo "push $1 failed (attempt $i)"; sleep 10; done; return 1; }
   after_script:
     - rm -f "/tmp/registry-auth-$CI_JOB_ID.json"
+    # ~7 GB a build: do not let them pile up on the runner, failed jobs included (the list is
+    # written before each tag exists, since after_script runs in a shell of its own)
+    - '[ ! -s vllm-lmcache.images ] || xargs -r podman rmi -f < vllm-lmcache.images || true'
   script:
     - make all DOCKER=podman IMAGE_NSP="$IMG_NSP" IMAGE_TAG="$TAG" DAOS_VERSION="$DAOS_VERSION" DAOS_REPO_URL="$DAOS_REPO_URL" DAOS_REPO_STAMP="$DAOS_REPO_STAMP"
     - podman run --rm --entrypoint rpm "$IMG_NSP/daos-client:$TAG" -q daos-client libfabric mercury
@@ -108,10 +115,37 @@ license-headers:
           'versitygw --version && ldd /usr/local/bin/versitygw | grep -E "libdfs|libdaos" && ! ldd /usr/local/bin/versitygw | grep "not found"'
         echo "${TAG_ENV:-DAOS_IMAGE_TAG}_VGW=$VGW_TAG" >> build.env
       fi
+    # vLLM + LMCache + lmcache-daos on this set's client image (public GitHub source, PyPI wheels)
+    - |
+      if [ -n "${LMD_REF:-}" ]; then
+        echo "$IMG_NSP/vllm-lmcache-daos:$TAG" > vllm-lmcache.images
+        make vllm-lmcache DOCKER=podman IMAGE_NSP="$IMG_NSP" IMAGE_TAG="$TAG" LMD_REF="$LMD_REF" \
+          VLLM_VERSION="$VLLM_VERSION" LMCACHE_VERSION="$LMCACHE_VERSION"
+        LMD_COMMIT=$(cat images/vllm-lmcache-daos/src.commit)
+        LMD_TAG="$TAG-vllm$VLLM_VERSION-lmc$LMCACHE_VERSION-lmd$(printf %.8s "$LMD_COMMIT")"
+        echo "$IMG_NSP/vllm-lmcache-daos:$LMD_TAG" >> vllm-lmcache.images
+        podman tag "$IMG_NSP/vllm-lmcache-daos:$TAG" "$IMG_NSP/vllm-lmcache-daos:$LMD_TAG"
+        # the pinned versions, the LMCache patch in place, and this set's libdaos/libdfs loading
+        podman run --rm --entrypoint python3.12 \
+          -e WANT_VLLM="$VLLM_VERSION" -e WANT_LMCACHE="$LMCACHE_VERSION" \
+          "$IMG_NSP/vllm-lmcache-daos:$LMD_TAG" -c '
+      import glob, os, vllm, lmcache.v1.gpu_connector.gpu_connectors as g
+      from importlib.metadata import version
+      assert version("vllm") == os.environ["WANT_VLLM"], version("vllm")
+      assert version("lmcache") == os.environ["WANT_LMCACHE"], version("lmcache")
+      if glob.glob("/opt/lmcache-patches/lmcache-%s-*.patch" % os.environ["WANT_LMCACHE"]):
+          assert "Gluesys patch" in open(g.__file__).read(), "LMCache patch not applied"
+      from lmcache_daos import dfs_binding
+      dfs_binding._load()
+      print("vllm", vllm.__version__, "lmcache", version("lmcache"), "libdfs", dfs_binding._dfs._name)
+      '
+        echo "${TAG_ENV:-DAOS_IMAGE_TAG}_VLLM_LMCACHE=$LMD_TAG" >> build.env
+      fi
     - |
       if [ "$CI_COMMIT_BRANCH" = main ]; then
         for r in base server agent client admin; do push "$IMG_NSP/daos-$r:$TAG"; done
         [ -z "${VGW_TAG:-}" ] || push "$IMG_NSP/versitygw-daos:$VGW_TAG"
+        [ -z "${LMD_TAG:-}" ] || push "$IMG_NSP/vllm-lmcache-daos:$LMD_TAG"
         echo "pushed $TAG"
       else
         echo "MR pipeline: built $TAG, not pushed"
@@ -121,7 +155,7 @@ license-headers:
       dotenv: build.env
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes: [images/**/*, scripts/fetch-versitygw.sh, Makefile, VERSION, .gitlab-ci.yml]
+      changes: [images/**/*, scripts/fetch-versitygw.sh, scripts/fetch-lmcache-daos.sh, Makefile, VERSION, .gitlab-ci.yml]
     - if: $CI_COMMIT_BRANCH == "main"
 
 images:
@@ -136,6 +170,10 @@ images-exastor:
     # exastor/versitygw: the head of its !100 (DAOS backend on flexa-1.12.0) until it is merged and
     # tagged; then the release tag FlexA's packages-2.8.json pins as well
     VGW_REF: 2f226aa1065d8eb1245927975fada1491acc1818
+    # gluesys/lmcache-daos v0.3.0, with the vLLM and LMCache it is validated on
+    LMD_REF: 12ab993302a7095edcdfaa39400e039ecb92da03
+    VLLM_VERSION: "0.32.0"
+    LMCACHE_VERSION: "0.5.6"
 
 sbom-scan:
   stage: scan
