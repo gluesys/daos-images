@@ -110,8 +110,9 @@ CI 는 main 에서 두 벌을 올린다: `images` 는 상류 RPM(packages.daos.i
 쓰기 위한 것이다(ADR-005 개정 2 의 5단계). 잡 토큰으로 소스를 받으므로 exastor/versitygw 의 잡 토큰 허용 목록에
 이 프로젝트가 있어야 한다.
 **빌드 트레인(`images-bom`).** 포크의 주간 트레인 판이 stable 에 게시되면 exastor/daos 가 이 저장소 main 에
-변수 `BOM_NAME`(`exastor-<DAOS 버전>-r<N>`)·`TRAIN_TAG`·`DAOS_SOURCE_SHA` 로 파이프라인을 띄운다. 그 파이프라인에서는
-`images-bom` 만 돈다: stable 의 `SOURCE_SHA` 가 `DAOS_SOURCE_SHA` 와 같은지 확인하고(다르면 실패), server·agent·admin·client
+변수 `BOM_NAME`(`exastor-<DAOS 버전>-r<N>`)·`TRAIN_TAG`·`DAOS_SOURCE_SHA`·`DAOS_STABLE_DIR` 로 파이프라인을 띄운다.
+그 파이프라인에서는 `images-bom` 만 돈다: `latest` 대신 그 옆의 스냅숏 디렉터리 `DAOS_STABLE_DIR` 를 저장소로 쓰고(빌드 중에
+`latest` 가 바뀌어도 영향이 없다), 그 `SOURCE_SHA` 가 `DAOS_SOURCE_SHA` 와 같은지 빌드 전과 push 직전에 확인하고(다르면 실패), server·agent·admin·client
 를 태그 `<BOM_NAME>-g<이 저장소 커밋 앞 8자>` 로 올린 뒤 산출물 `bom-images.json` 을 낸다. 이 파일이 게시 BOM 의
 `images` 절이다(`sourceSha`, `tag`, 역할별 `image`·`digest`; digest 는 push 가 돌려준 값이라 같은 태그를 다시 올리면
 드러난다). versitygw·vLLM 이미지는 여기서 만들지 않는다(트레인이 이 잡을 기다리므로). exastor/daos 가 산출물을 읽으려면

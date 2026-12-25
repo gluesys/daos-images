@@ -15,9 +15,9 @@
 #        tag <that tag>-vllm<vLLM>-lmc<LMCache>-lmd<commit>. The runner has no GPU: the job checks
 #        imports, the patch and libdfs loading; serving regressions run on GPU nodes.
 #        images-bom: the weekly build train. exastor/daos triggers a pipeline on main with
-#        BOM_NAME (exastor-<DAOS version>-r<N>), TRAIN_TAG and DAOS_SOURCE_SHA once the train's
-#        stable RPMs are published. Only this job runs then: server, agent, admin and client
-#        from those RPMs, tag <BOM_NAME>-g<sha>, and bom-images.json, the "images" section of
+#        BOM_NAME (exastor-<DAOS version>-r<N>), TRAIN_TAG, DAOS_SOURCE_SHA and DAOS_STABLE_DIR
+#        (the train's snapshot directory beside latest) once the train's stable RPMs are
+#        published. Only this job runs then: server, agent, admin and client from that snapshot, tag <BOM_NAME>-g<sha>, and bom-images.json, the "images" section of
 #        the published BOM (tag and the digest of each push). No versitygw or vLLM image: the
 #        train waits for this job.
 # scan:  SBOM (syft) and vulnerability report (trivy); report only.
@@ -78,6 +78,15 @@ license-headers:
       if [ "${DAOS_FLAVOR:-upstream}" = exastor ]; then
         : "${EXASTOR_DAOS_REPO_URL:?project CI variable EXASTOR_DAOS_REPO_URL (base URL of the exastor/daos el9 stable RPMs) is not set}"
         DAOS_REPO_URL="$EXASTOR_DAOS_REPO_URL"; DAOS_VERSION="$EXASTOR_DAOS_VERSION"
+        # a train builds from its own snapshot directory, next to the one EXASTOR_DAOS_REPO_URL
+        # names (latest): latest may move on while the roles are built, the snapshot does not
+        if [ -n "${BOM_NAME:-}" ] && [ "$CI_PIPELINE_SOURCE" != merge_request_event ]; then
+          : "${DAOS_STABLE_DIR:?a train pipeline needs DAOS_STABLE_DIR, the snapshot directory of its stable RPMs}"
+          case "$DAOS_STABLE_DIR" in
+          *[!A-Za-z0-9._-]*|.*) echo "DAOS_STABLE_DIR is not a directory name: $DAOS_STABLE_DIR"; exit 1 ;;
+          esac
+          DAOS_REPO_URL="${EXASTOR_DAOS_REPO_URL%/}"; DAOS_REPO_URL="${DAOS_REPO_URL%/*}/$DAOS_STABLE_DIR"
+        fi
         # the stable URL stays the same for every snapshot: its source commit keys the package layer
         DAOS_REPO_STAMP=$(curl -fsS "$DAOS_REPO_URL/SOURCE_SHA")
         # a full commit ID and nothing else: the value goes on to make and podman command lines
@@ -92,10 +101,10 @@ license-headers:
           echo "$BOM_NAME" | grep -Eqx 'exastor-[0-9]+\.[0-9]+\.[0-9]+-r[1-9][0-9]*' \
             || { echo "BOM_NAME is not exastor-<DAOS version>-r<N>: $BOM_NAME"; exit 1; }
           DAOS_VERSION=${BOM_NAME#exastor-}; DAOS_VERSION=${DAOS_VERSION%-r*}
-          # the train names the commit it published; stable must still be that snapshot
+          # the train names the commit it published; the snapshot must be that commit
           if [ -n "${DAOS_SOURCE_SHA:-}" ] || [ "$CI_PIPELINE_SOURCE" != merge_request_event ]; then
             [ "${DAOS_SOURCE_SHA:-}" = "$DAOS_REPO_STAMP" ] \
-              || { echo "stable holds $DAOS_REPO_STAMP, the train (${TRAIN_TAG:-no TRAIN_TAG}) built ${DAOS_SOURCE_SHA:-no DAOS_SOURCE_SHA}"; exit 1; }
+              || { echo "$DAOS_REPO_URL holds $DAOS_REPO_STAMP, the train (${TRAIN_TAG:-no TRAIN_TAG}) built ${DAOS_SOURCE_SHA:-no DAOS_SOURCE_SHA}"; exit 1; }
           fi
           echo "train ${TRAIN_TAG:-(none)} for $BOM_NAME"
           export TAG="${BOM_NAME}-g${CI_COMMIT_SHORT_SHA}"
@@ -168,6 +177,11 @@ license-headers:
       fi
     - |
       if [ "$CI_COMMIT_BRANCH" = main ]; then
+        # nothing is pushed from a repository that changed under the build
+        if [ -n "$DAOS_REPO_STAMP" ]; then
+          now=$(curl -fsS "$DAOS_REPO_URL/SOURCE_SHA")
+          [ "$now" = "$DAOS_REPO_STAMP" ] || { echo "$DAOS_REPO_URL moved from $DAOS_REPO_STAMP to $now during the build"; exit 1; }
+        fi
         mkdir -p digests
         for r in base server agent client admin; do push "$IMG_NSP/daos-$r:$TAG" "digests/$r.digest"; done
         [ -z "${VGW_TAG:-}" ] || push "$IMG_NSP/versitygw-daos:$VGW_TAG"
