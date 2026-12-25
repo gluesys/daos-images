@@ -14,6 +14,12 @@
 #        VLLM_VERSION + LMCache LMCACHE_VERSION (+ its patches/) + gluesys/lmcache-daos at LMD_REF,
 #        tag <that tag>-vllm<vLLM>-lmc<LMCache>-lmd<commit>. The runner has no GPU: the job checks
 #        imports, the patch and libdfs loading; serving regressions run on GPU nodes.
+#        images-bom: the weekly build train. exastor/daos triggers a pipeline on main with
+#        BOM_NAME (exastor-<DAOS version>-r<N>), TRAIN_TAG and DAOS_SOURCE_SHA once the train's
+#        stable RPMs are published. Only this job runs then: server, agent, admin and client
+#        from those RPMs, tag <BOM_NAME>-g<sha>, and bom-images.json, the "images" section of
+#        the published BOM (tag and the digest of each push). No versitygw or vLLM image: the
+#        train waits for this job.
 # scan:  SBOM (syft) and vulnerability report (trivy); report only.
 # Do not add a job that silently skips when its prerequisites are missing.
 stages: [check, build, scan]
@@ -32,6 +38,8 @@ syntax:
     - find . -path ./.git -prune -o -name '*.sh' -print | xargs -r -n1 bash -n
     - find . -path ./.git -prune -o -name '*.py' -print | xargs -r -n50 python3 -m py_compile
   rules:
+    - if: $BOM_NAME
+      when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == "main"
 
@@ -48,6 +56,8 @@ license-headers:
       if [ -n "$missing" ]; then echo "SPDX header missing in:"; echo "$missing"; exit 1; fi
       echo "SPDX headers present in all $(echo "$sources" | wc -w) sources"
   rules:
+    - if: $BOM_NAME
+      when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == "main"
 
@@ -77,15 +87,30 @@ license-headers:
         [ "${#DAOS_REPO_STAMP}" -eq 40 ] \
           || { echo "SOURCE_SHA under EXASTOR_DAOS_REPO_URL is not a commit ID"; exit 1; }
         echo "exastor/daos snapshot $DAOS_REPO_STAMP"
-        export TAG="${DAOS_VERSION}-exastor-$(date +%Y%m%d)-g${CI_COMMIT_SHORT_SHA}"
+        if [ -n "${BOM_NAME:-}" ]; then
+          # the name goes into the tag and the DAOS version comes out of it
+          echo "$BOM_NAME" | grep -Eqx 'exastor-[0-9]+\.[0-9]+\.[0-9]+-r[1-9][0-9]*' \
+            || { echo "BOM_NAME is not exastor-<DAOS version>-r<N>: $BOM_NAME"; exit 1; }
+          DAOS_VERSION=${BOM_NAME#exastor-}; DAOS_VERSION=${DAOS_VERSION%-r*}
+          # the train names the commit it published; stable must still be that snapshot
+          if [ -n "${DAOS_SOURCE_SHA:-}" ] || [ "$CI_PIPELINE_SOURCE" != merge_request_event ]; then
+            [ "${DAOS_SOURCE_SHA:-}" = "$DAOS_REPO_STAMP" ] \
+              || { echo "stable holds $DAOS_REPO_STAMP, the train (${TRAIN_TAG:-no TRAIN_TAG}) built ${DAOS_SOURCE_SHA:-no DAOS_SOURCE_SHA}"; exit 1; }
+          fi
+          echo "train ${TRAIN_TAG:-(none)} for $BOM_NAME"
+          export TAG="${BOM_NAME}-g${CI_COMMIT_SHORT_SHA}"
+        else
+          export TAG="${DAOS_VERSION}-exastor-$(date +%Y%m%d)-g${CI_COMMIT_SHORT_SHA}"
+        fi
       else
         export TAG="${DAOS_VERSION}-$(date +%Y%m%d)-g${CI_COMMIT_SHORT_SHA}"
       fi
       export DAOS_REPO_URL DAOS_VERSION DAOS_REPO_STAMP="${DAOS_REPO_STAMP:-}"
     - echo "$CI_REGISTRY_PASSWORD" | podman login --username "$CI_REGISTRY_USER" --password-stdin "$REG"
     - |
+      # push <image> [<digest file>]
       push() { for i in 1 2 3; do
-        echo "$CI_REGISTRY_PASSWORD" | podman login --username "$CI_REGISTRY_USER" --password-stdin "$REG" >/dev/null && podman push "$1" && return 0
+        echo "$CI_REGISTRY_PASSWORD" | podman login --username "$CI_REGISTRY_USER" --password-stdin "$REG" >/dev/null && podman push ${2:+--digestfile "$2"} "$1" && return 0
         echo "push $1 failed (attempt $i)"; sleep 10; done; return 1; }
   after_script:
     - rm -f "/tmp/registry-auth-$CI_JOB_ID.json"
@@ -143,17 +168,32 @@ license-headers:
       fi
     - |
       if [ "$CI_COMMIT_BRANCH" = main ]; then
-        for r in base server agent client admin; do push "$IMG_NSP/daos-$r:$TAG"; done
+        mkdir -p digests
+        for r in base server agent client admin; do push "$IMG_NSP/daos-$r:$TAG" "digests/$r.digest"; done
         [ -z "${VGW_TAG:-}" ] || push "$IMG_NSP/versitygw-daos:$VGW_TAG"
         [ -z "${LMD_TAG:-}" ] || push "$IMG_NSP/vllm-lmcache-daos:$LMD_TAG"
         echo "pushed $TAG"
       else
         echo "MR pipeline: built $TAG, not pushed"
+        # the digests of a push into a local directory stand in, so that the BOM section is made here too
+        if [ -n "${BOM_NAME:-}" ]; then
+          mkdir -p digests
+          for r in server agent client admin; do
+            podman push --digestfile "digests/$r.digest" "$IMG_NSP/daos-$r:$TAG" "dir:$CI_PROJECT_DIR/digests/$r.dir" && rm -rf "digests/$r.dir"
+          done
+        fi
+      fi
+    - |
+      if [ -n "${BOM_NAME:-}" ]; then
+        sh scripts/bom-images.sh "$IMG_NSP" "$TAG" "$CI_COMMIT_SHA" digests > bom-images.json
+        cat bom-images.json
       fi
   artifacts:
     reports:
       dotenv: build.env
   rules:
+    - if: $BOM_NAME
+      when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes: [images/**/*, scripts/fetch-versitygw.sh, scripts/fetch-lmcache-daos.sh, Makefile, VERSION, .gitlab-ci.yml]
     - if: $CI_COMMIT_BRANCH == "main"
@@ -178,6 +218,28 @@ images-exastor:
     VLLM_VERSION: "0.32.0"
     LMCACHE_VERSION: "0.5.6"
 
+# The build train (see the head of this file). On an MR that changes this file or the script the
+# job runs under a stand-in name and pushes nothing: the name check, the build and bom-images.json.
+images-bom:
+  extends: .images
+  variables:
+    DAOS_FLAVOR: exastor
+    EXASTOR_DAOS_VERSION: "2.8.2"  # replaced by the version in BOM_NAME
+    TAG_ENV: DAOS_BOM_IMAGE_TAG
+  # a merge to main in the meantime must not cancel a train's build
+  interruptible: false
+  artifacts:
+    paths: [bom-images.json]
+    expire_in: 90 days
+    reports:
+      dotenv: build.env
+  rules:
+    - if: $BOM_NAME && $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE =~ /^(pipeline|trigger|api|web)$/
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: [scripts/bom-images.sh, .gitlab-ci.yml]
+      variables:
+        BOM_NAME: exastor-2.8.2-r999
+
 sbom-scan:
   stage: scan
   tags: [daos-build]
@@ -198,4 +260,6 @@ sbom-scan:
     paths: [sbom/, scan/]
     expire_in: 30 days
   rules:
+    - if: $BOM_NAME
+      when: never
     - if: $CI_COMMIT_BRANCH == "main"
