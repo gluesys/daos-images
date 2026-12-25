@@ -173,8 +173,9 @@ images-exastor:
     # exastor/versitygw: the head of its !100 (DAOS backend on flexa-1.12.0) until it is merged and
     # tagged; then the release tag FlexA's packages-2.8.json pins as well
     VGW_REF: 2f226aa1065d8eb1245927975fada1491acc1818
-    # gluesys/lmcache-daos v0.3.0, with the vLLM and LMCache it is validated on
-    LMD_REF: 12ab993302a7095edcdfaa39400e039ecb92da03
+    # gluesys/lmcache-daos v0.3.0 + the header-last write order (lmcache-daos !94: a lookup racing
+    # the first store of a key could hit a zero payload), with the vLLM and LMCache it is validated on
+    LMD_REF: 21930d7fa5ba5556b521f2992d98cf5ed64750b3
     VLLM_VERSION: "0.32.0"
     LMCACHE_VERSION: "0.5.6"
 

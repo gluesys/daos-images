@@ -70,7 +70,7 @@ client(41c3647 이후, `2.8.0-20261006-g41c3647d`)를 쓴다.** 그 전 베이�
 
 **CI 빌드(포크 이미지 세트).** `images-exastor` 잡이 같은 잡에서 만든 포크 `daos-client` 위에 이 이미지도
 만든다. 핀은 `.gitlab-ci.yml` 의 `LMD_REF`(lmcache-daos 커밋)·`VLLM_VERSION`·`LMCACHE_VERSION` 이고, 태그는
-`<포크 태그>-vllm<vLLM>-lmc<LMCache>-lmd<커밋 8자>`(예: `2.8.2-exastor-YYYYMMDD-g<sha>-vllm0.32.0-lmc0.5.6-lmd12ab9933`)
+`<포크 태그>-vllm<vLLM>-lmc<LMCache>-lmd<커밋 8자>`(예: `2.8.2-exastor-YYYYMMDD-g<sha>-vllm0.32.0-lmc0.5.6-lmd21930d7f`)
 이며 main 에서만 프로젝트 레지스트리에 올린다. 러너에 GPU 가 없어 잡은 판 고정·LMCache 패치 적용·libdaos/libdfs
 로드까지만 확인한다. needle·비정렬 길이 같은 서빙 회귀는 GPU 노드에서 따로 돌린다. `LMD_REF` 에는 브랜치·태그·
 커밋 ID 를 모두 쓸 수 있다(`scripts/fetch-lmcache-daos.sh`). 아래 표는 손으로 붙인 옛 태그다.
