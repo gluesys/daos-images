@@ -49,4 +49,12 @@ LABEL org.opencontainers.image.title="vllm-lmcache-daos" \
 ENV PYTHONHASHSEED=0 \
     DAOS_AGENT_DRPC_DIR=/var/run/daos_agent \
     HF_HOME=/data/hf_cache
+# LMCache(stats.lmcache.ai)와 vLLM(stats.vllm.ai)은 기본으로 사용 통계를 밖으로 보낸다.
+# 이 이미지는 꺼 둔다. 다시 켜려면 파드 env 에서 세 값을 함께 바꾼다
+# (LMCACHE_TRACK_USAGE=true, DO_NOT_TRACK=0, VLLM_NO_USAGE_STATS=0).
+ENV LMCACHE_TRACK_USAGE=false \
+    DO_NOT_TRACK=1 \
+    VLLM_NO_USAGE_STATS=1
+# 판을 올려 스위치 이름이 바뀌면 조용히 다시 켜지므로 빌드에서 확인한다.
+RUN python3.12 -c "from vllm.usage.usage_lib import is_usage_stats_enabled as v; from lmcache.usage_telemetry.identity import is_usage_tracking_enabled as l; assert not v() and not l(), (v(), l()); print('usage stats: off')"
 ENTRYPOINT ["/usr/local/bin/python3.12", "-m", "vllm.entrypoints.openai.api_server"]

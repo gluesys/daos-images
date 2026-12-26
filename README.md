@@ -77,6 +77,10 @@ client(41c3647 이후, `2.8.0-20261006-g41c3647d`)를 쓴다.** 그 전 베이�
 
 `PYTHONHASHSEED=0`(lmcache-daos 요구)과 `DAOS_AGENT_DRPC_DIR` 이 기본 env 다.
 
+LMCache 와 vLLM 의 외부 사용 통계 전송은 이미지에서 꺼 둔다(`LMCACHE_TRACK_USAGE=false`, `DO_NOT_TRACK=1`,
+`VLLM_NO_USAGE_STATS=1`). 빌드가 두 라이브러리에서 실제로 꺼졌는지 확인한다. 보내려면 파드 env 에서
+`LMCACHE_TRACK_USAGE=true`, `DO_NOT_TRACK=0`, `VLLM_NO_USAGE_STATS=0` 으로 함께 바꾼다.
+
 | 태그 | 베이스 / libfabric | lmcache-daos | 비고 |
 |---|---|---|---|
 | `0.30.0-0.5.5-20260926` | 2.8.0-20260914 / 2.3.1 | e40c1fa | 첫 태그(torch cu13, sm_86 포함) |
