@@ -263,15 +263,21 @@ sbom-scan:
   allow_failure: true
   script:
     - export REG="${CI_REGISTRY%%:*}" && export IMG_NSP="$REG/$CI_PROJECT_PATH"
-    - mkdir -p sbom scan
+    # a directory of its own on the runner: a tar left by a cancelled scan made the next job's
+    # podman save fail ("docker-archive doesn't support modifying existing images")
+    - export TARS="/tmp/daos-sbom-$CI_JOB_ID"
+    - mkdir -p sbom scan "$TARS"
     - |
       for r in base server agent client admin; do
         img="$IMG_NSP/daos-$r:$DAOS_IMAGE_TAG"
-        podman save -o "/tmp/daos-$r.tar" "$img"
-        podman run --rm -v /tmp:/in:ro,z docker.io/anchore/syft:latest "docker-archive:/in/daos-$r.tar" -o spdx-json -q > "sbom/daos-$r-$DAOS_IMAGE_TAG.spdx.json"
-        podman run --rm -v /tmp:/in:ro,z docker.io/aquasec/trivy:latest image --quiet --input "/in/daos-$r.tar" --severity HIGH,CRITICAL --format table > "scan/daos-$r.txt" || true
-        echo "== daos-$r: $(grep -c -E 'HIGH|CRITICAL' scan/daos-$r.txt) HIGH/CRITICAL lines"; rm -f "/tmp/daos-$r.tar"
+        podman save -o "$TARS/daos-$r.tar" "$img"
+        podman run --rm -v "$TARS:/in:ro,z" docker.io/anchore/syft:latest "docker-archive:/in/daos-$r.tar" -o spdx-json -q > "sbom/daos-$r-$DAOS_IMAGE_TAG.spdx.json"
+        podman run --rm -v "$TARS:/in:ro,z" docker.io/aquasec/trivy:latest image --quiet --input "/in/daos-$r.tar" --severity HIGH,CRITICAL --format table > "scan/daos-$r.txt" || true
+        echo "== daos-$r: $(grep -c -E 'HIGH|CRITICAL' scan/daos-$r.txt) HIGH/CRITICAL lines"; rm -f "$TARS/daos-$r.tar"
       done
+  after_script:
+    # runs for a cancelled job too
+    - rm -rf "/tmp/daos-sbom-$CI_JOB_ID"
   artifacts:
     paths: [sbom/, scan/]
     expire_in: 30 days
