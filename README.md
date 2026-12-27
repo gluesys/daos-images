@@ -75,6 +75,12 @@ client(41c3647 이후, `2.8.0-20261006-g41c3647d`)를 쓴다.** 그 전 베이�
 로드까지만 확인한다. needle·비정렬 길이 같은 서빙 회귀는 GPU 노드에서 따로 돌린다. `LMD_REF` 에는 브랜치·태그·
 커밋 ID 를 모두 쓸 수 있다(`scripts/fetch-lmcache-daos.sh`). 아래 표는 손으로 붙인 옛 태그다.
 
+**NIXL**(`NIXL_VERSION`, 기본 1.5.0 = vLLM 0.32 가 지정한 판)이 들어 있어 PD 분리에서 `NixlConnector` 를 쓸 수
+있다. `MultiConnector` 에 `NixlConnector` 와 `DaosMPConnector` 를 함께 넣으면 이번 요청의 KV 는 prefill 에서
+decode 로 바로 가고, 재사용할 KV 는 DAOS 에 남는다. 휠에 든 RDMA 라이브러리 넷(libibverbs·libmlx5·libnl 둘)은
+이미지의 것으로 묶었고, 빌드가 `nixl-check.py` 로 UCX 의 IB 모듈 로드와 정상 종료를 확인한다. vLLM 판을
+올릴 때 vLLM 의 `requirements/kv_connectors.txt` 에서 nixl 판도 같이 맞춘다.
+
 `PYTHONHASHSEED=0`(lmcache-daos 요구)과 `DAOS_AGENT_DRPC_DIR` 이 기본 env 다.
 
 | 태그 | 베이스 / libfabric | lmcache-daos | 비고 |
