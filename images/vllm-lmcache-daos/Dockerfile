@@ -17,6 +17,7 @@ ARG IMAGE_TAG=dev
 FROM ${IMAGE_NSP}/daos-client:${IMAGE_TAG}
 ARG VLLM_VERSION=0.32.0
 ARG LMCACHE_VERSION=0.5.6
+ARG NIXL_VERSION=1.5.0
 ARG LMCACHE_DAOS_REF=unknown
 # python3.12: vLLM wheels are cp38-abi3 but LMCache's are cp312
 RUN dnf -y install python3.12 python3.12-pip python3.12-devel gcc-c++ git && dnf clean all \
@@ -26,6 +27,22 @@ RUN python3.12 -m pip install --no-cache-dir "vllm==${VLLM_VERSION}" "lmcache==$
 # flashinfer 의 JIT 경로가 `which nvcc` 로 CUDA 를 찾는다. which 가 없으면
 # FileNotFoundError 로 엔진 기동이 통째로 실패한다(cxl2 실측).
 RUN dnf -y install which && dnf clean all
+# PD 분리에서 prefill -> decode 로 KV 를 바로 보내는 NixlConnector 용. 판은 vLLM 이 정한 것을 따른다
+# (vLLM requirements/kv_connectors.txt). nixl 메타패키지는 cu12·cu13 휠을 둘 다 끌어오므로 torch 와
+# 같은 cu13 만 넣는다.
+# 휠에 든 libibverbs·libmlx5·libnl 은 이 이미지의 것(libfabric 이 쓴다)과 한 프로세스에 두 벌 올라와
+# 종료할 때 libnl-route 에서 segfault 가 난다. 시스템 것으로 묶어 한 벌만 쓴다. 넷을 함께 묶어야 한다:
+# libmlx5 를 빼면 IBVERBS_PRIVATE 판이 어긋나 UCX 의 mlx5 모듈이 조용히 빠지고 RDMA 가 느린 길로
+# 간다. 그래서 UCX 의 IB 모듈이 모두 올라오는지와 종료 코드를 빌드에서 확인한다.
+COPY nixl-check.py /opt/nixl-check.py
+RUN python3.12 -m pip install --no-cache-dir --no-deps "nixl==${NIXL_VERSION}" "nixl-cu13==${NIXL_VERSION}" \
+ && cd "$(python3.12 -c 'import nixl_cu13, os; print(os.path.dirname(os.path.dirname(nixl_cu13.__file__)))')/nixl_cu13.libs" \
+ && for l in libibverbs.so.1 libmlx5.so.1 libnl-3.so.200 libnl-route-3.so.200; do \
+      set -- "${l%%.so*}"-*.so*; \
+      [ $# = 1 ] && [ -f "$1" ] && [ -e "/usr/lib64/$l" ] || { echo "nixl wheel layout changed: $l -> $*"; exit 1; }; \
+      ln -sf "/usr/lib64/$l" "$1" || exit 1; \
+    done \
+ && python3.12 /opt/nixl-check.py
 # LMCache 수정 패치(patches/lmcache-<버전>-*.patch). 0.5.5 는 vLLM 0.30 의 fused K/V
 # 배치에서 청크 토큰 절반만 저장·복원해 hit 응답이 틀린다(fused-kv.patch). 0.5.6 도
 # 같다(vLLM 0.32, 같은 패치).
@@ -44,7 +61,7 @@ RUN python3.12 -m pip install --no-cache-dir /opt/lmcache-daos \
 LABEL org.opencontainers.image.title="vllm-lmcache-daos" \
       org.opencontainers.image.description="vLLM + LMCache with the DAOS remote connector, stock DAOS 2.8 client" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      io.gluesys.vllm="${VLLM_VERSION}" io.gluesys.lmcache="${LMCACHE_VERSION}" io.gluesys.lmcache-daos="${LMCACHE_DAOS_REF}"
+      io.gluesys.vllm="${VLLM_VERSION}" io.gluesys.lmcache="${LMCACHE_VERSION}" io.gluesys.nixl="${NIXL_VERSION}" io.gluesys.lmcache-daos="${LMCACHE_DAOS_REF}"
 # lmcache-daos: hashes must be stable across processes (README, "PYTHONHASHSEED=0")
 ENV PYTHONHASHSEED=0 \
     DAOS_AGENT_DRPC_DIR=/var/run/daos_agent \
