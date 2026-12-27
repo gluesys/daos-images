@@ -47,10 +47,12 @@ versitygw:
 ## (daos-operator #25 reference deployment). Source via scripts/fetch-lmcache-daos.sh.
 VLLM_VERSION    ?= 0.32.0
 LMCACHE_VERSION ?= 0.5.6
+NIXL_VERSION    ?= 1.5.0
 vllm-lmcache:
 	scripts/fetch-lmcache-daos.sh $(LMD_REF)
 	$(DOCKER) build -f images/vllm-lmcache-daos/Dockerfile --build-arg IMAGE_NSP=$(IMAGE_NSP) --build-arg IMAGE_TAG=$(IMAGE_TAG) \
 	  --build-arg VLLM_VERSION=$(VLLM_VERSION) --build-arg LMCACHE_VERSION=$(LMCACHE_VERSION) \
+	  --build-arg NIXL_VERSION=$(NIXL_VERSION) \
 	  --build-arg LMCACHE_DAOS_REF=$$(cat images/vllm-lmcache-daos/src.commit) \
 	  -t $(IMAGE_NSP)/vllm-lmcache-daos:$(IMAGE_TAG) images/vllm-lmcache-daos
 push-vllm-lmcache:
