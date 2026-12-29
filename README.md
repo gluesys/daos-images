@@ -38,7 +38,7 @@ make save                # 에어갭 tar + sha256 + load 스크립트
 
 ### versitygw-daos (S3 게이트웨이)
 네이티브 DAOS 백엔드를 가진 Versity S3 게이트웨이다(버킷 1개 = 풀 안의 DFS 컨테이너 1개, libdfs 직결).
-소스는 **다른 저장소**(`exastor/versitygw`, 기본 ref `feature/daos-backend`)라 4종과 빌드 주기가 다르고,
+소스는 **다른 저장소**(`exastor/versitygw`, 기본 ref `daos-release`)라 4종과 빌드 주기가 다르고,
 `daos-client` 를 다시 만들지 않는다.
 ```bash
 make versitygw IMAGE_NSP=$REGISTRY IMAGE_TAG=2.8.0-20260914   # 발행된 client 위에 빌드
