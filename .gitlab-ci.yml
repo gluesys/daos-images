@@ -229,8 +229,9 @@ images-exastor:
     VGW_REF: 64f042054eac2920a28e0d3fb9eebb0e7740517a
     # gluesys/lmcache-daos v0.3.0 + the header-last write order (lmcache-daos !94: a lookup racing
     # the first store of a key could hit a zero payload) and no DAOS lookup for a request whose KV
-    # arrives over NIXL (!95), with the vLLM and LMCache it is validated on
-    LMD_REF: 5dce13560bc053edd9d0522e37d3a4a056b12fbc
+    # arrives over NIXL, pulled or pushed (!95, !96), DAOS byte counters and a clean stop on SIGTERM
+    # in the MP cache server (!97), with the vLLM and LMCache it is validated on
+    LMD_REF: 1b89d8787bc76efb17ad7b11e3e52b755dbbcf3f
     VLLM_VERSION: "0.32.0"
     LMCACHE_VERSION: "0.5.6"
 
