@@ -20,7 +20,7 @@ DAOS_REPO_STAMP ?=
 ROLES      = server agent client admin
 # versitygw is built from a second repository (exastor/versitygw), so it is not
 # part of ROLES: `make versitygw` fetches that source first.
-VGW_REF   ?= feature/daos-backend
+VGW_REF   ?= daos-release
 
 .PHONY: all base $(ROLES) versitygw vllm-lmcache push-vllm-lmcache sbom sbom-upload save clean print-tag login push push-versitygw validate-config
 all: base $(ROLES)

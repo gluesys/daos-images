@@ -15,7 +15,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dest="$here/images/versitygw/src"
 # the commit the source came from, for the image's build stamp and tag (the .git goes away)
 stamp="$here/images/versitygw/src.commit"
-ref="${1:-${VGW_REF:-feature/daos-backend}}"
+ref="${1:-${VGW_REF:-daos-release}}"
 repo="${VGW_REPO:-git@gitlab.gluesys.com:exastor/versitygw.git}"
 
 rm -rf "$dest" "$stamp"
