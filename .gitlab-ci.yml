@@ -226,7 +226,7 @@ images-exastor:
     TAG_ENV: DAOS_EXASTOR_IMAGE_TAG
     # exastor/versitygw: a commit of daos-release, the branch FlexA's versitygw RPM is published
     # from; keep it at the commit FlexA's packages-2.8.json pins
-    VGW_REF: 64f042054eac2920a28e0d3fb9eebb0e7740517a
+    VGW_REF: d1912d7a9ffb8ffac924d9c967ec1cdfd3b9a7c9
     # gluesys/lmcache-daos v0.3.0 + the header-last write order (lmcache-daos !94: a lookup racing
     # the first store of a key could hit a zero payload) and no DAOS lookup for a request whose KV
     # arrives over NIXL, pulled or pushed (!95, !96), DAOS byte counters and a clean stop on SIGTERM
